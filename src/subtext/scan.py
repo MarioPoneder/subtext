@@ -13,7 +13,9 @@ from .model import FileResult, Finding, Kind, Report, Severity
 from .unicode_rules import UnicodeScan
 
 _AGENT_DIRS = ("/.claude/", "/.codex/", "/.cursor/", "/.gemini/", "/.github/", "/.windsurf/", "/.roo/", "/.kiro/",
-               "/.clinerules/", "/.agents/", "/.claude-plugin/", "/.codex-plugin/")
+               "/.clinerules/", "/.agents/", "/.claude-plugin/", "/.codex-plugin/", "/.cursor-plugin/", "/.grok/",
+               "/.devin/", "/.codeium/", "/.cline/", "/.kilo/", "/.kilocode/", "/.amazonq/", "/.junie/", "/.continue/",
+               "/.augment/", "/.crush/", "/.opencode/", "/.qwen/", "/.copilot/", "/.agent/", "/.amp/")
 _AUTOLOADED = "An agent loads this file on its own, so the severity is raised one step."
 
 

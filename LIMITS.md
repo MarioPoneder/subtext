@@ -140,6 +140,8 @@ subtext reports what is in a file. It does not know what a given agent or model 
 - Some agents remove some hidden text before the model sees it. Claude Code's documentation says block-level HTML comments in `CLAUDE.md` are dropped when the file is loaded as memory. The same comment is still read when an agent opens the file with a read tool. We have not tested any agent's behaviour ourselves.
 - Models differ in whether they read tag characters, variation selectors or zero-width schemes at all, and this changes between versions. A critical finding means the text is there and can be decoded. It does not mean your model will act on it.
 - Which files count as "agent instructions" comes from a list of file names and folders in `src/subtext/files.py`. An agent that loads a file not on that list gets no severity step for it. A folder that happens to be called `skills` or `agents` gets one it may not deserve.
+- Several agents take the names of their instruction files from their own settings: `project_doc_fallback_filenames` in Codex, `context.fileName` in Gemini CLI and Qwen Code, `instructions` in opencode and Kilo Code, `read` in aider. subtext does not read those settings, so a file that is only named there is ordinary documentation to it.
+- A file that `CLAUDE.md` pulls in with `@path` is loaded with it. subtext does not follow imports: the imported file is scanned under its own name.
 
 ## The report itself
 
