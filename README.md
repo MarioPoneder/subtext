@@ -121,7 +121,7 @@ How loud a finding is depends on two things.
 
 **Where the file sits.** In files an agent loads without being asked, severity goes up one step. ST011 is the exception and stays medium, because visible instructions are what those files are for. These are instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/`, `.claude/commands/`, `.github/copilot-instructions.md`, `llms.txt` and similar) and agent config (`.mcp.json`, `.claude/settings.json`, plugin manifests and similar).
 
-Code is not hidden. Anything inside a fenced block or inline code is shown as written when Markdown is rendered, so ST006 to ST008, ST010 and ST011 skip it. The invisible character rules still apply there.
+Code is not hidden. Anything inside a fenced block or inline code is shown as written when Markdown is rendered, so ST006 to ST008, ST010 and ST011 skip it. The invisible character rules still apply there. Code is recognised the way CommonMark defines it, and no more loosely: a backtick after a backslash is a plain character, a run of backticks needs a partner of the same length, and a line of three backticks with another backtick after them opens no block. Text that only looks like code is checked.
 
 ## What it reads
 

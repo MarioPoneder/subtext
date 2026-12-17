@@ -148,6 +148,12 @@ subtext reports what is in a file. It does not know what a given agent or model 
 - Single invisible characters are grouped into one finding per file, so one line in a report can stand for many places.
 - `--exclude` and `--ignore` silence findings for good. There is no baseline file and no way to accept one finding and keep the rule.
 
+## Time
+
+Every rule reads a file in time that grows with its size and not with the square of it, so a file written to stall a scan does not. `tests/test_performance.py` holds fourteen inputs that took version 0.2.0 from 19 seconds to hours, each of which now takes about a second or less.
+
+One limit comes with that. Hidden elements that sit inside each other are each read up to their closing tag, and subtext stops once it has read four times the size of the file that way. It reports the place as an ST007 finding, high, and does not check the hidden elements after it. No ordinary document comes near that budget.
+
 ## Stability
 
 This is version 0.2. Rule numbers will stay. Severities, thresholds, the phrase list and the list of agent files will change as we see more real repositories, so the same repository can give a different result after an upgrade. Pin a version in CI if that matters to you.

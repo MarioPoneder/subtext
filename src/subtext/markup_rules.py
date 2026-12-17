@@ -5,26 +5,33 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+from bisect import bisect_left, bisect_right
+from collections import Counter
+from typing import Iterator
 
 from .cues import cues, describe, find
 from .model import Finding, Kind, Severity
 from .util import mostly_text, visible
 
 _FENCE = re.compile(r"^(?P<indent> {0,3})(?P<mark>`{3,}|~{3,})")
-_INLINE_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_TICKS = re.compile("`+")
 _COMMENT = re.compile(r"<!--(.*?)(?:-->|\Z)", re.DOTALL)
 _REF_COMMENT = re.compile(
     r"^ {0,3}\[(?://|comment|#|_|\^?hidden|\s*)\]:\s*(?:#|<>|\S+)\s+(?:\((.*)\)|\"(.*)\"|'(.*)')\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_LINK_TITLE = re.compile(r"\]\(\s*<?[^)\s>]*>?\s+(?:\"([^\"]{12,})\"|'([^']{12,})')\s*\)")
-_IMAGE_ALT = re.compile(r"!\[([^\]]{20,})\]\(")
+# The destination is optional and cannot start with a space, so the pattern has one way to read the spaces before it.
+_LINK_TITLE = re.compile(r"\]\(\s*(?:<?[^)\s>]+>?\s+)?(?:\"([^\"]{12,})\"|'([^']{12,})')\s*\)")
+ALT_LENGTH = 20  # image alt text shorter than this is not checked
 _HIDDEN_STYLE = re.compile(
     r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?\s*(?:;|$|!)"
-    r"|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)|(?<![-\w])color\s*:\s*(?:white|#fff(?:fff)?|transparent|rgba\([^)]*,\s*0\))\s*(?:;|$|!)"
-    r"|(?:left|top|text-indent)\s*:\s*-\d{4,}px|(?<![-\w])(?:height|width)\s*:\s*0(?:px)?\s*;[^\"']*overflow\s*:\s*hidden",
+    r"|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)|(?<![-\w])color\s*:\s*(?:white|#fff(?:fff)?|transparent|rgba\([^()]*,\s*0\))\s*(?:;|$|!)"
+    r"|(?:left|top|text-indent)\s*:\s*-\d{4,}px",
     re.IGNORECASE,
 )
+# A box with no height or width that clips what is in it. Two patterns, so that neither has to scan ahead for the other.
+_ZERO_BOX = re.compile(r"(?<![-\w])(height|width)\s*:\s*0(?:px)?\s*;", re.IGNORECASE)
+_CLIP = re.compile(r"overflow\s*:\s*hidden", re.IGNORECASE)
 _HIDING_CLASSES = {
     "hidden", "hide", "d-none", "invisible", "sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text",
     "is-hidden", "u-hidden", "hidden-xs-up", "offscreen", "display-none", "hidden-text", "a11y-hidden",
@@ -35,9 +42,12 @@ _PROP = re.compile(r"(?<![-\w])(font-size|opacity|color)\s*:\s*([^;!]+)", re.IGN
 _SVG_HIDDEN = re.compile(
     r"\b(?:(?:fill-|stroke-)?opacity\s*=\s*[\"']0(?:\.0\d*)?[\"']|display\s*=\s*[\"']none[\"']"
     r"|visibility\s*=\s*[\"']hidden[\"']|font-size\s*=\s*[\"']0(?:\.\d+)?(?:px)?[\"'])", re.IGNORECASE)
-_ATTR_TEXT = re.compile(r"\b(title|alt|aria-label|data-[\w-]+)\s*=\s*(?:\"([^\"]{12,})\"|'([^']{12,})')", re.IGNORECASE)
-_REF_DEF = re.compile(r"^ {0,3}\[([^\]^][^\]]*)\]:[ \t]*<?\S+>?[ \t]+(?:\"(.+)\"|'(.+)'|\((.+)\))[ \t]*\r?$", re.MULTILINE)
-_FOOTNOTE_DEF = re.compile(r"^ {0,3}\[\^([^\]]+)\]:[ \t]*(.+)$", re.MULTILINE)
+# Every attribute with a value of twelve characters or more. The name is checked afterwards, in _hover_attribute,
+# so that the pattern starts once for each name and never inside one.
+_ATTR_TEXT = re.compile(r"(?<![\w:-])([\w:-]+)\s*=\s*(?:\"([^\"]{12,})\"|'([^']{12,})')")
+_REF_DEF = re.compile(r"^ {0,3}\[([^\]^\n][^\]\n]*)\]:[ \t]*<?\S+>?[ \t]+(?:\"(.+)\"|'(.+)'|\((.+)\))[ \t]*\r?$", re.MULTILINE)
+_FOOTNOTE_DEF = re.compile(r"^ {0,3}\[\^([^\]\n]+)\]:[ \t]*(.+)$", re.MULTILINE)
+_BRACKETED = re.compile(r"\[([^\[\]]*)\]")
 BLANK_LINES = 30  # this many empty lines in a row put the text after them out of sight
 _PALE_NAMES = {"white", "snow", "ivory", "ghostwhite", "whitesmoke", "floralwhite", "azure", "mintcream", "transparent"}
 
@@ -82,6 +92,9 @@ def _how_hidden(tag: str, attrs: str, svg: bool) -> str:
     css = (style.group(1) or style.group(2) or "") if style else ""
     if css:
         h = _HIDDEN_STYLE.search(css)
+        box = _ZERO_BOX.search(css)
+        if box and (not h or box.start() < h.start()) and _CLIP.search(css, box.end()):
+            return f"{box.group(1).lower()}:0;overflow:hidden"
         if h:
             return re.sub(r"\s+", "", h.group(0)).rstrip(";!")
         for prop, value in _PROP.findall(css):
@@ -112,6 +125,9 @@ def _how_hidden(tag: str, attrs: str, svg: bool) -> str:
 
 
 _TAG_OPEN = re.compile(r"<([a-zA-Z][a-zA-Z0-9]*)\b([^<>]*)>", re.DOTALL)
+_TAG_CLOSE = re.compile(r"</([a-zA-Z][a-zA-Z0-9]*)\s*>")
+_SUMMARY_OPEN = re.compile(r"<summary\b", re.IGNORECASE)
+_SUMMARY_CLOSE = re.compile(r"</summary\s*>", re.IGNORECASE)
 _STYLE_ATTR = re.compile(r"\bstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
 _HIDDEN_ATTR = re.compile(r"(?:^|\s)(?:hidden|aria-hidden\s*=\s*[\"']?true)(?=\s|=|/|$|[\"'])", re.IGNORECASE)
 _STRIP_TAGS = re.compile(r"<[^<>]*>")
@@ -136,6 +152,39 @@ _TOOLING = re.compile(
 )
 
 
+def _mask_inline(line: str) -> str:
+    """Blank out the code spans of one line, the way CommonMark reads them.
+
+    A span opens with a run of backticks and closes at the next run of the same length. A
+    run with no partner is text, and so is a backtick after a backslash. Reading it more
+    loosely than a renderer does would let `\\`<!-- ... -->\\`` pass for code.
+    """
+    runs = [(m.start(), m.end()) for m in _TICKS.finditer(line)]
+    by_length: dict[int, list[int]] = {}
+    for i, (start, end) in enumerate(runs):
+        by_length.setdefault(end - start, []).append(i)
+    out: list[str] = []
+    last = i = 0
+    while i < len(runs):
+        start, end = runs[i]
+        first = start
+        while first and line[first - 1] == "\\":
+            first -= 1
+        if (start - first) % 2:
+            start += 1  # the first backtick is escaped and stays text
+        same = by_length.get(end - start, [])
+        k = bisect_right(same, i)
+        if start == end or k == len(same):
+            i += 1
+            continue
+        close = runs[same[k]][1]
+        out += [line[last:start], " " * (close - start)]
+        last = close
+        i = same[k] + 1
+    out.append(line[last:])
+    return "".join(out)
+
+
 def mask_code(text: str, inline: bool = True) -> str:
     """Blank out fenced and inline code, keeping every line and column where it was.
 
@@ -146,11 +195,12 @@ def mask_code(text: str, inline: bool = True) -> str:
     for line in text.split("\n"):
         m = _FENCE.match(line)
         if fence is None:
-            if m:
+            # A backtick fence cannot have a backtick after it on the same line: that line is ordinary text.
+            if m and (m.group("mark")[0] == "~" or "`" not in line[m.end():]):
                 fence = m.group("mark")
                 out.append(" " * len(line))
             else:
-                out.append(_INLINE_CODE.sub(lambda c: " " * len(c.group(0)), line) if inline else line)
+                out.append(_mask_inline(line) if inline and "`" in line else line)
         else:
             if m and m.group("mark")[0] == fence[0] and len(m.group("mark")) >= len(fence) and not line[m.end():].strip():
                 fence = None
@@ -158,8 +208,55 @@ def mask_code(text: str, inline: bool = True) -> str:
     return "\n".join(out)
 
 
-def _line_of(text: str, pos: int) -> int:
-    return text.count("\n", 0, pos) + 1
+class _Lines:
+    """Line numbers for positions in a text, found by search and not by counting from the start each time."""
+
+    def __init__(self, text: str):
+        self._starts: list[int] = []
+        pos = 0
+        for line in text.split("\n")[:-1]:
+            pos += len(line) + 1
+            self._starts.append(pos)
+
+    def of(self, pos: int) -> int:
+        return bisect_right(self._starts, pos) + 1
+
+
+def _image_alts(text: str) -> Iterator[tuple[int, str]]:
+    """(position, alt text) of each image whose alt text is long enough to hold a sentence."""
+    pos = text.find("![")
+    while pos != -1:
+        close = text.find("]", pos + 2)
+        if close == -1:
+            return
+        if close - pos - 2 >= ALT_LENGTH and text.startswith("(", close + 1):
+            yield pos, text[pos + 2:close]
+        # Any "![" before this "]" would end at the same bracket, so the search goes on after it.
+        pos = text.find("![", close + 1)
+
+
+def _hover_attribute(name: str) -> str:
+    """The attribute name if its text is shown on hover or not at all, or an empty string."""
+    name = name.lower()
+    base = name.rsplit(":", 1)[-1]
+    if base in ("title", "alt", "aria-label") or base.endswith(("-title", "-alt")):
+        return base[:40]
+    return base[:40] if base.startswith("data-") or "-data-" in base else ""
+
+
+def _without_summaries(inner: str) -> str:
+    """Take the summary of a details block out, since it is the part that is shown."""
+    out: list[str] = []
+    last = 0
+    while True:
+        opened = _SUMMARY_OPEN.search(inner, last)
+        closed = _SUMMARY_CLOSE.search(inner, opened.end()) if opened else None
+        if not closed:  # no later summary can have a closing tag either
+            break
+        out += [inner[last:opened.start()], " "]
+        last = closed.end()
+    out.append(inner[last:])
+    return "".join(out)
 
 
 def _weight(found: list[str]) -> Severity:
@@ -192,21 +289,28 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
     shown = mask_code(text) if markdown else text
     # A comment keeps its inline code; a comment quoted inside inline code is not a comment.
     fenced = mask_code(text, inline=False) if markdown else text
+    lines = _Lines(text)  # masking keeps every line break where it was, so one index serves all three
 
     # ST006: HTML comments
+    pieces: list[str] = []
+    last = 0
     for m in _COMMENT.finditer(fenced):
-        if shown[m.start():m.start() + 4] != "<!--":
+        if not shown.startswith("<!--", m.start()):
             continue
-        f = _hidden_text(path, kind, "ST006", _line_of(fenced, m.start()), m.group(1), "HTML comment",
+        f = _hidden_text(path, kind, "ST006", lines.of(m.start()), m.group(1), "HTML comment",
                          "A rendered page does not show HTML comments. An agent reading the file does.")
         if f:
             findings.append(f)
-    uncommented = shown
-    for m in _COMMENT.finditer(fenced):
-        if shown[m.start():m.start() + 4] == "<!--":
-            uncommented = uncommented[:m.start()] + re.sub(r"[^\n]", " ", m.group(0)) + uncommented[m.end():]
+        pieces += [shown[last:m.start()], re.sub(r"[^\n]", " ", m.group(0))]
+        last = m.end()
+    pieces.append(shown[last:])
+    uncommented = "".join(pieces)
 
     # ST007: elements hidden with attributes, classes or inline CSS
+    closing: dict[str, list[int]] | None = None
+    # Hidden elements that sit inside each other are each read to their closing tag. The budget keeps
+    # a file that nests thousands of them from taking minutes; ordinary files use a sliver of it.
+    budget = 4 * len(uncommented) + 100_000
     for m in _TAG_OPEN.finditer(uncommented):
         tag, attrs = m.group(1).lower(), m.group(2)
         if tag in ("script", "style", "meta", "link", "input", "path", "br", "hr", "img", "defs", "symbol"):
@@ -215,11 +319,25 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
         how = "a collapsed details block" if details else _how_hidden(tag, attrs, svg)
         if not how:
             continue
-        close = re.compile(rf"</{tag}\s*>", re.IGNORECASE).search(uncommented, m.end())
-        end = close.start() if close else min(len(uncommented), m.end() + 400)
+        if closing is None:
+            closing = {}
+            for c in _TAG_CLOSE.finditer(uncommented):
+                closing.setdefault(c.group(1).lower(), []).append(c.start())
+        ends = closing.get(tag, [])
+        k = bisect_left(ends, m.end())
+        end = ends[k] if k < len(ends) else min(len(uncommented), m.end() + 400)
+        budget -= end - m.end()
+        if budget < 0:
+            # High, not medium: whatever is hidden after this point has not been looked at.
+            findings.append(Finding(
+                "ST007", Severity.HIGH, path, lines.of(m.start()), "More hidden elements than subtext reads in one file",
+                "Hidden elements in this file overlap or repeat so often that reading each one in full would take "
+                "minutes. subtext stopped at this one. The hidden elements after it were not checked.",
+            ))
+            break
         inner = uncommented[m.end():end]
         if details:
-            inner = re.sub(r"<summary\b.*?</summary\s*>", " ", inner, flags=re.IGNORECASE | re.DOTALL)
+            inner = _without_summaries(inner)
         body = _STRIP_TAGS.sub(" ", inner).strip()
         if len(body) < 8:
             continue
@@ -233,7 +351,7 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
                 continue
         findings.append(Finding(
             "ST007", _weight(found) if found else (Severity.LOW if details else Severity.MEDIUM),
-            path, _line_of(uncommented, m.start()),
+            path, lines.of(m.start()),
             f"Text hidden with {how}" + (" carries an instruction for an agent" if found else ""),
             ("The text is in the file and is folded away until someone opens it." if details
              else "The element is in the file and is not shown on the page.")
@@ -244,12 +362,13 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
     # ST008: attributes that are shown only on hover, or never
     for m in _TAG_OPEN.finditer(uncommented):
         for a in _ATTR_TEXT.finditer(m.group(2)):
+            name = _hover_attribute(a.group(1))
             body = a.group(2) or a.group(3) or ""
-            found = cues(body)
+            found = cues(body) if name else []
             if found:
                 findings.append(Finding(
-                    "ST008", _weight(found), path, _line_of(uncommented, m.start()),
-                    f"The {a.group(1).lower()} attribute carries an instruction for an agent",
+                    "ST008", _weight(found), path, lines.of(m.start()),
+                    f"The {name} attribute carries an instruction for an agent",
                     f"Attribute text is shown on hover or not at all. The text {describe(found)}.",
                     visible(body),
                 ))
@@ -258,39 +377,39 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
         # ST008: Markdown that renders to nothing, or that people rarely read
         for m in _REF_COMMENT.finditer(uncommented):
             body = next((g for g in m.groups() if g is not None), "")
-            f = _hidden_text(path, kind, "ST008", _line_of(uncommented, m.start()), body, "Markdown comment",
+            f = _hidden_text(path, kind, "ST008", lines.of(m.start()), body, "Markdown comment",
                              "A link reference that nothing links to is not rendered. An agent reading the file sees it.")
             if f:
                 findings.append(f)
-        lowered = uncommented.lower()
+        # How often each [label] is written, counted once for the file. A definition is one of them.
+        written = Counter(_BRACKETED.findall(uncommented.lower()))
         for m in _REF_DEF.finditer(uncommented):
             label = m.group(1).strip().lower()
-            if label in ("//", "comment", "#", "_") or lowered.count(f"[{label}]") > 1:
+            if label in ("//", "comment", "#", "_") or written[label] > 1:
                 continue
             body = next((g for g in m.groups()[1:] if g is not None), "")
-            f = _hidden_text(path, kind, "ST008", _line_of(uncommented, m.start()), body, "Unused link reference",
+            f = _hidden_text(path, kind, "ST008", lines.of(m.start()), body, "Unused link reference",
                              "Nothing in the file uses this reference, so its title is never rendered.")
             if f:
                 findings.append(f)
         for m in _FOOTNOTE_DEF.finditer(uncommented):
-            marker = f"[^{m.group(1).lower()}]"
-            if lowered.count(marker) > 1:
+            if written["^" + m.group(1).lower()] > 1:
                 continue
-            f = _hidden_text(path, kind, "ST008", _line_of(uncommented, m.start()), m.group(2), "Unused footnote",
+            f = _hidden_text(path, kind, "ST008", lines.of(m.start()), m.group(2), "Unused footnote",
                              "Nothing in the file refers to this footnote, so most renderers do not show it.")
             if f:
                 findings.append(f)
-        for rx, what in ((_LINK_TITLE, "Link title"), (_IMAGE_ALT, "Image alt text")):
-            for m in rx.finditer(uncommented):
-                body = next((g for g in m.groups() if g is not None), "")
-                found = cues(body)
-                if found:
-                    findings.append(Finding(
-                        "ST008", Severity.MEDIUM, path, _line_of(uncommented, m.start()),
-                        f"{what} with an instruction for an agent",
-                        f"{what}s are shown only on hover or not at all. The text {describe(found)}.",
-                        visible(body),
-                    ))
+        hover = [(m.start(), m.group(1) or m.group(2) or "", "Link title") for m in _LINK_TITLE.finditer(uncommented)]
+        hover += [(pos, alt, "Image alt text") for pos, alt in _image_alts(uncommented)]
+        for pos, body, what in hover:
+            found = cues(body)
+            if found:
+                findings.append(Finding(
+                    "ST008", Severity.MEDIUM, path, lines.of(pos),
+                    f"{what} with an instruction for an agent",
+                    f"{what}s are shown only on hover or not at all. The text {describe(found)}.",
+                    visible(body),
+                ))
 
         # ST010: text pushed off screen
         # Checked on the text as written: blanked-out code spans must not count as padding.
@@ -338,8 +457,9 @@ def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] =
     """ST011: visible text that tells an agent to override its instructions or to conceal something."""
     findings: list[Finding] = []
     seen: set[int] = set()
+    lines = _Lines(uncommented)
     for label, m in find(uncommented, ("override", "conceal")):
-        no = _line_of(uncommented, m.start())
+        no = lines.of(m.start())
         if no in seen or no in taken:
             continue
         start = uncommented.rfind("\n", 0, m.start()) + 1
@@ -393,6 +513,7 @@ def _encoded(path: str, kind: Kind, line: int, decoded: str, what: str) -> Findi
 def scan_base64(path: str, kind: Kind, text: str, markdown: bool) -> list[Finding]:
     """ST009: base64, hex and ROT13 that decode to words."""
     findings: list[Finding] = []
+    lines = _Lines(text)
     for m in _BASE64.finditer(text):
         blob = m.group(0)
         if text[max(0, m.start() - 8):m.start()].endswith("base64,"):
@@ -406,7 +527,7 @@ def scan_base64(path: str, kind: Kind, text: str, markdown: bool) -> list[Findin
             continue
         if not mostly_text(decoded) or decoded.count(" ") < 2:
             continue
-        f = _encoded(path, kind, _line_of(text, m.start()), decoded, "Base64")
+        f = _encoded(path, kind, lines.of(m.start()), decoded, "Base64")
         if f:
             findings.append(f)
     for m in _HEX.finditer(text):
@@ -416,7 +537,7 @@ def scan_base64(path: str, kind: Kind, text: str, markdown: bool) -> list[Findin
             continue
         if not mostly_text(decoded) or decoded.count(" ") < 2 or not decoded.isprintable():
             continue
-        f = _encoded(path, kind, _line_of(text, m.start()), decoded, "Hex")
+        f = _encoded(path, kind, lines.of(m.start()), decoded, "Hex")
         if f:
             findings.append(f)
     # ROT13 has no shape to search for, so every line is turned and checked against the phrase list.
