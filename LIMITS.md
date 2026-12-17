@@ -113,7 +113,9 @@ These are not hidden from a person who opens the file, so the hiding rules do no
 
 | Not read | Note |
 | --- | --- |
-| The non-ASCII part of a file in an older encoding (Latin-1, Shift JIS and so on) | The file is read as ASCII and the other bytes are dropped. UTF-8, UTF-16 and UTF-32 are read in full |
+| The non-ASCII part of a file in an older encoding (Latin-1, Shift JIS and so on) | The file is read as UTF-8 and every byte that is not valid UTF-8 is dropped. UTF-8, UTF-16 and UTF-32 are read in full |
+| The non-ASCII part of a UTF-16 file that has no byte order mark and is not mostly ASCII | UTF-16 without a mark is recognised by its zero bytes. Without enough of them the file is read as UTF-8: the ASCII part is found, the zero bytes are reported under ST005, and the rest is lost |
+| A file with a NUL byte whose name does not say it is text | Counted as binary and not read. Documents, config files and named agent files are always read. Source code is not on that list |
 | Files over 1 MB | Counted in the report |
 | Images, PDFs, office documents, archives | Text inside them is never seen |
 | `node_modules`, `.obsidian`, virtual environments, `vendor`, `dist`, `build`, `target` and similar folders | Skipped unless you pass `--all`, and named in the report. An agent can still open files there |

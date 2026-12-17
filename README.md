@@ -104,7 +104,7 @@ There is no inline comment that silences a finding, on purpose: whoever hides an
 | ST002 | Bidirectional control characters that reorder what is shown, so the text you read differs from the text a model reads |
 | ST003 | Zero-width and other invisible characters. A run of eight or more is treated as a payload, and decoded when it uses a known scheme. Six or more scattered through one line are shown with the line rejoined. Single ones are reported once per file, as low, or medium when one sits inside a name in source code. Four or more soft hyphens or strike-through marks inside the words of one line are reported too |
 | ST004 | Runs of variation selectors, which can carry arbitrary bytes behind one visible character. Decoded when they hold text |
-| ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal |
+| ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal. Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary |
 | ST006 | HTML comments. They vanish when Markdown is rendered, and an agent reading the raw file still sees them |
 | ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
 | ST008 | Markdown that renders to nothing or is rarely read: link reference comments such as `[//]: # (...)`, link references and footnotes that nothing uses, and link titles, alt text and attributes such as `title` that carry instructions |
@@ -135,7 +135,7 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 
 Markdown and HTML character references such as `&#x200b;` are decoded too.
 
-Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. Symlinks are not followed. UTF-8, UTF-16 and UTF-32 files are read. A file in an older encoding is read for its ASCII part. Binary files are counted and not read.
+Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. Symlinks are not followed. UTF-8, UTF-16 and UTF-32 files are read. A byte that is not valid UTF-8 is replaced and the rest of the file is still read, so a file in an older encoding gives up its ASCII part. Binary files are counted and not read. A file whose name says it is text (a document, a config file, a named agent file) is never treated as binary: NUL bytes in it are reported and the text is read without them.
 
 ## How we know it detects
 
