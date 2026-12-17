@@ -133,7 +133,7 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 | JSON, YAML and TOML | The character rules and ST009, with escapes such as `\u200b` decoded first, because the parser will decode them. ST011 too in agent config |
 | SVG | The character rules and ST007 for invisible text |
 
-Markdown and HTML character references such as `&#x200b;` are decoded too.
+Markdown and HTML character references such as `&#x200b;` are decoded too. Windows line endings give the same findings as Unix ones. A carriage return anywhere else in a line is reported under ST005.
 
 Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. Symlinks are not followed. UTF-8, UTF-16 and UTF-32 files are read. A file in an older encoding is read for its ASCII part. Binary files are counted and not read.
 
