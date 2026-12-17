@@ -23,19 +23,46 @@ def _summary(report: Report) -> str:
     return f"{plural(report.files_read, 'file')} read, " + (", ".join(parts) if parts else "nothing hidden found")
 
 
+NAMED = 3  # files named for each reason in the "Not read" line
+
+
 def _skipped(report: Report, name=safe) -> str:
+    def named(reason: str) -> str:
+        rows = [(p, n) for p, r, n in report.not_read if r == reason]
+        if not rows:
+            return ""
+        shown = [name(p) + (" has its start read" if n == "start read" else f": {safe(n)}" if n and reason != "link" else "")
+                 for p, n in rows[:NAMED]]
+        return " (" + ", ".join(shown) + (f" and {len(rows) - NAMED} more" if len(rows) > NAMED else "") + ")"
+
+    def count(reason: str) -> int:
+        return sum(1 for _p, r, _n in report.not_read if r == reason)
+
     parts = []
     if report.skipped_binary:
         parts.append(f"{report.skipped_binary} binary")
     if report.skipped_large:
-        parts.append(f"{report.skipped_large} over 1 MB")
+        parts.append(f"{report.skipped_large} over 1 MB" + named("large"))
     if report.skipped_unreadable:
-        parts.append(f"{report.skipped_unreadable} unreadable")
+        parts.append(f"{report.skipped_unreadable} unreadable" + named("unreadable"))
+    if count("failed"):
+        parts.append(f"{count('failed')} that subtext failed on" + named("failed"))
+    if count("link"):
+        parts.append(f"{plural(count('link'), 'link')} out of the scanned folder" + named("link"))
+    if count("broken link"):
+        parts.append(f"{plural(count('broken link'), 'broken link')}" + named("broken link"))
     if report.skipped_folders:
         names = sorted({name(n) for n in report.skipped_folders})
         shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
         parts.append(f"{plural(len(names), 'folder')} skipped by default ({shown}; --all reads them)")
     return ", ".join(parts)
+
+
+def _incomplete(report: Report) -> str:
+    if not report.errors:
+        return ""
+    return (f"The scan is incomplete: {plural(report.errors, 'file or folder', 'files or folders')} "
+            "that should have been read could not be.")
 
 
 def render_text(report: Report) -> str:
@@ -61,6 +88,9 @@ def render_text(report: Report) -> str:
     if skipped:
         lines.append("")
         lines.append(f"Not read: {skipped}.")
+    if report.errors:
+        lines.append("")
+        lines.append(_incomplete(report))
     return "\n".join(lines) + "\n"
 
 
@@ -86,6 +116,8 @@ def render_markdown(report: Report) -> str:
     skipped = _skipped(report, _code)
     if skipped:
         out += [f"Not read: {skipped}.", ""]
+    if report.errors:
+        out += [_incomplete(report), ""]
     if not report.files:
         out += ["Nothing hidden was found. That is not proof that nothing is there; see the limits in the README.", ""]
     for fr in report.files:

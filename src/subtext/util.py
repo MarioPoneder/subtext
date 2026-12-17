@@ -101,8 +101,8 @@ def visible(text: str, limit: int = 100) -> str:
     return s
 
 
-def plural(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+def plural(n: int, word: str, many: str = "") -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {many or word + 's'}"
 
 
 def mostly_text(s: str) -> bool:

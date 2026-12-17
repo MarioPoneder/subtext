@@ -58,4 +58,8 @@ RULES: dict[str, tuple[str, str]] = {
         "Look-alike letters: a Cyrillic or Greek letter inside a Latin word",
         "Retype the word in one alphabet.",
     ),
+    "ST015": (
+        "An agent file that subtext could not check: over 1 MB, unreadable, or behind a link that leaves the scanned folder",
+        "Find out why the file is like this. Shorten it, fix its permissions, or scan the folder the link points to.",
+    ),
 }

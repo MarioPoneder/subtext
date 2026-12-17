@@ -96,6 +96,10 @@ class Report:
     skipped_large: int = 0
     skipped_unreadable: int = 0
     skipped_folders: list[str] = field(default_factory=list)
+    # (path, reason, note) for what was not read or not read in full. Reason is one of
+    # "large", "unreadable", "failed", "link" or "broken link".
+    not_read: list[tuple[str, str, str]] = field(default_factory=list)
+    errors: int = 0  # files that should have been read and were not: the scan is incomplete
 
     @property
     def findings(self) -> list[Finding]:
@@ -118,7 +122,9 @@ class Report:
                 "too_large": self.skipped_large,
                 "unreadable": self.skipped_unreadable,
                 "folders": self.skipped_folders,
+                "files": [{"path": p, "reason": r, "note": n} for p, r, n in self.not_read],
             },
+            "incomplete": self.errors > 0,
             "counts": self.counts(),
             "files": [
                 {"path": fr.path, "kind": fr.kind.value, "findings": [f.to_dict() for f in fr.findings]}

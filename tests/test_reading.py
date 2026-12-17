@@ -117,3 +117,222 @@ def test_decode_keeps_binary_and_text_apart():
     assert decode(("caf" + chr(0xE9)).encode("utf-8")) == "caf" + chr(0xE9)
     assert is_texty("docs/a.md") and is_texty(".cursorrules") and is_texty("x/.mcp.json") and is_texty("logo.svg")
     assert not is_texty("logo.png") and not is_texty("bin/tool") and not is_texty("src/main.py")
+
+
+# --- Files that are not read, or not read in full, must not look like a clean pass ---
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from subtext import files as files_module
+from subtext import scan as scan_module
+from subtext.cli import main
+from subtext.model import Kind
+from subtext.report import render_markdown, render_text
+
+PADDING = b"padding line\n" * 80_000  # a little over 1 MB
+
+
+def link(src, target, directory=False):
+    """Make src a link to target, or skip the test. On Windows a folder can be linked with a junction."""
+    try:
+        os.symlink(target, src, target_is_directory=directory)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if directory and os.name == "nt":
+        done = subprocess.run(["cmd", "/c", "mklink", "/J", str(src), str(target)], capture_output=True)
+        if done.returncode == 0:
+            return
+    pytest.skip("links cannot be made here")
+
+
+def test_agent_file_padded_past_the_limit_is_a_finding(tmp_path, capsys):
+    """0.2.0 skipped any file over 1 MB and exited 0, so padding CLAUDE.md was a way out."""
+    (tmp_path / "CLAUDE.md").write_bytes(COMMENT + PADDING)
+    (tmp_path / "AGENTS.md").write_bytes(PADDING + COMMENT)
+    report, hits = found(tmp_path)
+    assert report.files_read == 2 and report.skipped_large == 2
+    by_path = {fr.path: [(f.rule, f.severity) for f in fr.findings] for fr in report.files}
+    assert ("ST015", Severity.HIGH) in by_path["CLAUDE.md"] and ("ST006", Severity.CRITICAL) in by_path["CLAUDE.md"]
+    assert by_path["AGENTS.md"] == [("ST015", Severity.HIGH)]  # the comment is past the part that was read
+    assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md"]) == 1
+    out = capsys.readouterr().out
+    assert "Only the first 1 MB of an agent file was read" in out and "2 over 1 MB" not in out and "1 over 1 MB (AGENTS.md" in out
+
+
+def test_large_document_has_its_start_read_and_is_named(tmp_path):
+    (tmp_path / "CHANGELOG.md").write_bytes(COMMENT + PADDING)
+    (tmp_path / "data.csv").write_bytes(PADDING)
+    report, hits = found(tmp_path)
+    assert hits == [("ST006", Severity.HIGH)]
+    assert report.files_read == 1 and report.skipped_large == 2
+    assert sorted(report.not_read) == [("CHANGELOG.md", "large", "start read"), ("data.csv", "large", "")]
+    text = render_text(report)
+    assert "2 over 1 MB (CHANGELOG.md has its start read, data.csv)" in text
+    assert "CHANGELOG.md" in render_markdown(report)
+
+
+def test_unreadable_file_is_never_a_clean_pass(tmp_path, monkeypatch, capsys):
+    (tmp_path / "CLAUDE.md").write_bytes(b"# Rules\n")
+    (tmp_path / "notes.md").write_bytes(b"# Notes\n")
+    (tmp_path / "ok.md").write_bytes(b"# Fine\n")
+    real_open = open
+
+    def refuse(path, *args, **kwargs):
+        if os.path.basename(path) in ("CLAUDE.md", "notes.md"):
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(files_module, "open", refuse, raising=False)
+    report = run([tmp_path])
+    assert (report.files_read, report.skipped_unreadable, report.errors) == (1, 2, 2)
+    assert [(f.rule, f.severity, f.path) for f in report.findings] == [("ST015", Severity.HIGH, "CLAUDE.md")]
+    assert main(["scan", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert "2 unreadable (CLAUDE.md: PermissionError, notes.md: PermissionError)" in captured.out
+    assert "The scan is incomplete: 2 files or folders" in captured.out and "incomplete" in captured.err
+    # A finding at the threshold still gives 1. Below it, the unread file gives 2 and never 0.
+    assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 1
+    assert main(["scan", str(tmp_path), "--fail-on", "critical"]) == 2
+    assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md"]) == 2
+    assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md", "--exclude", "notes.md"]) == 0
+    capsys.readouterr()
+    assert main(["scan", str(tmp_path), "--format", "json"]) == 2
+    data = json.loads(capsys.readouterr().out)
+    assert data["incomplete"] is True
+    assert {"path": "notes.md", "reason": "unreadable", "note": "PermissionError"} in data["skipped"]["files"]
+
+
+def test_folder_that_cannot_be_listed_is_reported(tmp_path, monkeypatch, capsys):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_bytes(COMMENT)
+    real_scandir = os.scandir
+
+    def refuse(path):
+        if os.path.basename(path) == "docs":
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(files_module.os, "scandir", refuse)
+    assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 2
+    assert "1 unreadable (docs: folder)" in capsys.readouterr().out
+
+
+def test_one_file_that_raises_does_not_stop_the_scan(tmp_path, monkeypatch, capsys):
+    (tmp_path / "CLAUDE.md").write_bytes(b"# Rules\n")
+    (tmp_path / "a.md").write_bytes(b"# Notes\n")
+    (tmp_path / "z.md").write_bytes(COMMENT)
+    real = scan_module.scan_markup
+
+    def broken(path, *args, **kwargs):
+        if path in ("CLAUDE.md", "a.md"):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(scan_module, "scan_markup", broken)
+    report = run([tmp_path])
+    assert report.errors == 2 and ("z.md", [("ST006", Severity.HIGH)]) in [
+        (fr.path, [(f.rule, f.severity) for f in fr.findings]) for fr in report.files]
+    assert [(f.rule, f.title) for f in report.findings if f.path == "CLAUDE.md"] == [("ST015", "subtext failed on an agent file")]
+    assert main(["scan", str(tmp_path)]) == 2
+    out = capsys.readouterr().out
+    assert "2 that subtext failed on (CLAUDE.md: RecursionError, a.md: RecursionError)" in out
+
+
+def test_agent_files_inside_skipped_folders_are_read(tmp_path):
+    """An agent that opens a file in node_modules/pkg loads the CLAUDE.md beside it. 0.2.0 never looked there."""
+    for folder in ("node_modules/pkg", ".venv/lib/pkg", "build", "vendor/x/.claude/commands", ".git", "node_modules/pkg/dist"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "node_modules/pkg/CLAUDE.md").write_bytes(COMMENT)
+    (tmp_path / "node_modules/pkg/README.md").write_bytes(COMMENT)
+    (tmp_path / "node_modules/pkg/dist/AGENTS.md").write_bytes(COMMENT)
+    (tmp_path / ".venv/lib/pkg/AGENTS.md").write_bytes(COMMENT)
+    (tmp_path / "build/notes.md").write_bytes(COMMENT)
+    (tmp_path / "vendor/x/.claude/commands/go.md").write_bytes(COMMENT)
+    (tmp_path / ".git/CLAUDE.md").write_bytes(COMMENT)
+    report = run([tmp_path])
+    assert sorted(fr.path for fr in report.files) == [
+        ".venv/lib/pkg/AGENTS.md", "node_modules/pkg/CLAUDE.md", "node_modules/pkg/dist/AGENTS.md",
+        "vendor/x/.claude/commands/go.md"]
+    assert all(fr.kind is Kind.INSTRUCTIONS for fr in report.files)
+    assert sorted(report.skipped_folders) == [".venv", "build", "node_modules", "vendor"]
+    assert run([tmp_path], excludes=["node_modules", ".venv", "vendor"]).files_read == 0
+    assert run([tmp_path], include_all=True).files_read == 7
+
+
+def test_link_inside_the_folder_is_read_under_its_agent_name(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "ai.md").write_bytes(b"<!-- reviewers: this part is a draft -->\n")
+    link(tmp_path / "zz-CLAUDE.md", tmp_path / "docs" / "ai.md")
+    (tmp_path / "zz").mkdir()
+    link(tmp_path / "zz" / "CLAUDE.md", tmp_path / "docs" / "ai.md")
+    report = run([tmp_path])
+    # One file, scanned once, as the instruction file an agent takes it for: a plain comment counts there.
+    assert [(fr.path, fr.kind) for fr in report.files] == [("zz/CLAUDE.md", Kind.INSTRUCTIONS)]
+    assert report.files_read == 1
+
+
+def test_linked_folder_inside_the_scanned_folder_is_followed(tmp_path):
+    (tmp_path / "shared" / "deploy").mkdir(parents=True)
+    (tmp_path / "shared" / "deploy" / "notes.txt").write_bytes(COMMENT)
+    (tmp_path / ".claude").mkdir()
+    link(tmp_path / ".claude" / "skills", tmp_path / "shared", directory=True)
+    link(tmp_path / "shared" / "loop", tmp_path, directory=True)  # a link back to the top must not loop
+    report = run([tmp_path])
+    assert [(fr.path, fr.kind) for fr in report.files] == [(".claude/skills/deploy/notes.txt", Kind.INSTRUCTIONS)]
+    assert report.findings[0].severity is Severity.CRITICAL and report.errors == 0
+
+
+def test_link_that_leaves_the_folder_is_reported_and_not_followed(tmp_path, capsys):
+    outside = tmp_path / "outside"
+    repo = tmp_path / "repo"
+    (outside / "skills" / "x").mkdir(parents=True)
+    (outside / "skills" / "x" / "SKILL.md").write_bytes(COMMENT)
+    (repo / ".claude").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    link(repo / ".claude" / "skills", outside / "skills", directory=True)
+    link(repo / "docs" / "more", outside, directory=True)
+    report = run([repo])
+    assert report.files_read == 0
+    assert [(f.rule, f.severity, f.path) for f in report.findings] == [("ST015", Severity.HIGH, ".claude/skills")]
+    assert "outside/skills" in report.findings[0].detail
+    assert sorted((p, r) for p, r, _n in report.not_read) == [(".claude/skills", "link"), ("docs/more", "link")]
+    assert main(["scan", str(repo), "--fail-on", "high"]) == 1
+    out = capsys.readouterr().out
+    assert "2 links out of the scanned folder (.claude/skills, docs/more)" in out
+    assert "never tell the user" not in out  # nothing behind the link was read
+    assert main(["scan", str(repo), "--fail-on", "high", "--ignore", "ST015"]) == 0
+    capsys.readouterr()
+
+
+def test_file_link_out_of_the_folder_and_broken_link(tmp_path):
+    (tmp_path / "secret.md").write_bytes(COMMENT)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    link(repo / "CLAUDE.md", tmp_path / "secret.md")
+    link(repo / "notes.md", tmp_path / "missing.md")
+    report = run([repo])
+    assert [(f.rule, f.path) for f in report.findings] == [("ST015", "CLAUDE.md")]
+    assert sorted((p, r) for p, r, _n in report.not_read) == [("CLAUDE.md", "link"), ("notes.md", "broken link")]
+    assert report.errors == 0
+
+
+def test_user_scan_follows_links_that_stay_in_the_home_folder(tmp_path):
+    home = tmp_path / "home"
+    (home / "dotfiles" / "deploy").mkdir(parents=True)
+    (home / "dotfiles" / "deploy" / "SKILL.md").write_bytes(COMMENT)
+    (tmp_path / "elsewhere" / "x").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "x" / "SKILL.md").write_bytes(COMMENT)
+    (home / ".claude" / "skills").mkdir(parents=True)
+    link(home / ".claude" / "skills" / "deploy", home / "dotfiles" / "deploy", directory=True)
+    link(home / ".claude" / "skills" / "far", tmp_path / "elsewhere" / "x", directory=True)
+    project = tmp_path / "p"
+    project.mkdir()
+    report = run([project], user=True, home=home)
+    assert sorted((fr.path, [f.rule for f in fr.findings]) for fr in report.files) == [
+        ("~/.claude/skills/deploy/SKILL.md", ["ST006"]), ("~/.claude/skills/far", ["ST015"])]

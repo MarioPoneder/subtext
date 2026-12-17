@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import stat
 from pathlib import Path
 from typing import Iterator
 
@@ -101,34 +102,109 @@ def is_texty(rel: str) -> bool:
     return os.path.splitext(name)[1] in _TEXT_SUFFIXES or name in _INSTRUCTION_NAMES or name in _CONFIG_NAMES
 
 
-def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: list[str] | None = None) -> Iterator[Path]:
-    """Yield the files under root, in a stable order. Symlinks are not followed."""
+def loads_itself(rel: str) -> bool:
+    """True for a file that an agent picks up because of its name or the dot-folder it sits in.
+
+    These are read even inside folders that are skipped by default. An agent that opens a
+    file in node_modules/some-package also loads the CLAUDE.md or AGENTS.md next to it.
+    """
+    low = "/" + rel.lower()
+    name = low.rsplit("/", 1)[-1]
+    if name in _INSTRUCTION_NAMES or name.endswith((".instructions.md", ".prompt.md", ".chatmode.md", ".agent.md")):
+        return True
+    if classify(rel) not in (Kind.INSTRUCTIONS, Kind.CONFIG):
+        return False
+    return any("/" + d in low for d in _INSTRUCTION_DIRS + _CONFIG_DIRS if d.startswith("."))
+
+
+def is_agent_folder(rel: str) -> bool:
+    """True when files in this folder would be agent instructions or agent config."""
+    return classify(rel + "/x.md") is Kind.INSTRUCTIONS or classify(rel + "/x.json") is Kind.CONFIG
+
+
+def _is_link(entry: os.DirEntry) -> bool:
+    """True for a symlink and, on Windows, for a junction or any other reparse point."""
+    if entry.is_symlink():
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: list[str] | None = None,
+         links: list[tuple[str, str, str]] | None = None, boundary: Path | None = None) -> Iterator[Path]:
+    """Yield the files under root, in a stable order.
+
+    A link is followed when what it points to is inside the scanned folder (boundary, or
+    root when none is given). A link that leaves it, or points at nothing, is not followed.
+    It is added to links as (relative path, "outside" or "broken", target), and so is a
+    folder that cannot be listed, as (relative path, "unreadable", "").
+
+    Folders that are skipped by default are named in skipped. They are still searched for
+    the few files an agent loads by name (see loads_itself); nothing else in them is read.
+    """
     if root.is_file():
         yield root
         return
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        here = Path(dirpath)
-        keep = []
-        for d in sorted(dirnames):
-            rel = (here / d).relative_to(root).as_posix()
-            if not include_all and d in SKIP_DIRS:
-                if skipped is not None and d not in _QUIET_DIRS:
+    try:
+        fence = (boundary or root).resolve()
+    except (OSError, RuntimeError):
+        fence = (boundary or root).absolute()
+    followed = {fence}
+    stack: list[tuple[str, str, bool]] = [(os.fspath(root), "", False)]
+    while stack:
+        here, prefix, names_only = stack.pop()
+        try:
+            with os.scandir(here) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            if links is not None:
+                links.append((prefix.rstrip("/") or ".", "unreadable", ""))
+            continue
+        below: list[tuple[str, str, bool]] = []
+        for entry in entries:
+            rel = prefix + entry.name
+            target = None
+            if _is_link(entry):
+                wanted = links is not None and (not names_only or loads_itself(rel))
+                try:
+                    target = Path(entry.path).resolve(strict=True)
+                except (OSError, RuntimeError):
+                    if wanted and not _excluded(rel, excludes):
+                        links.append((rel, "broken", ""))
+                    continue
+                if target != fence and fence not in target.parents:
+                    if wanted and not _excluded(rel, excludes) and not _excluded(rel + "/", excludes):
+                        links.append((rel, "outside", target.as_posix()))
+                    continue
+            try:
+                is_dir, is_file = entry.is_dir(), entry.is_file()
+            except OSError:
+                continue
+            if is_dir:
+                if _excluded(rel + "/", excludes):
+                    continue
+                skip = not include_all and entry.name in SKIP_DIRS
+                if skip and entry.name in _QUIET_DIRS:
+                    continue
+                if target is not None:
+                    if target in followed:
+                        continue  # a link back to a folder that was already entered through a link
+                    followed.add(target)
+                if skip and not names_only and skipped is not None:
                     skipped.append(rel)
-                continue
-            if _excluded(rel + "/", excludes) or (here / d).is_symlink():
-                continue
-            keep.append(d)
-        dirnames[:] = keep
-        for name in sorted(filenames):
-            path = here / name
-            rel = path.relative_to(root).as_posix()
-            if path.is_symlink() or not path.is_file():
-                continue
-            if not include_all and (name in SKIP_NAMES or name.lower().endswith(SKIP_SUFFIXES)):
-                continue
-            if _excluded(rel, excludes):
-                continue
-            yield path
+                below.append((entry.path, rel + "/", names_only or skip))
+            elif is_file:
+                if not include_all and (entry.name in SKIP_NAMES or entry.name.lower().endswith(SKIP_SUFFIXES)):
+                    continue
+                if _excluded(rel, excludes) or (names_only and not loads_itself(rel)):
+                    continue
+                yield Path(entry.path)
+        stack.extend(reversed(below))
 
 
 def _excluded(rel: str, excludes: list[str]) -> bool:
@@ -177,13 +253,26 @@ def decode(data: bytes, texty: bool = False) -> str | None:
     return data.decode("utf-8", errors="replace")
 
 
-def read_text(path: Path, texty: bool = False) -> tuple[str | None, str]:
-    """Return (text, reason). Text is None when the file is skipped; reason says why."""
+def read_text(path: Path, texty: bool = False, head: bool = False) -> tuple[str | None, str]:
+    """Return (text, reason). Reason is empty when the whole file was read.
+
+    "binary": not text, nothing read. "large": over MAX_BYTES. With head, the text is the
+    start of the file up to the last line that fits; without it, nothing is read.
+    "unreadable (ErrorName)": the file could not be opened or read.
+    """
     try:
-        if path.stat().st_size > MAX_BYTES:
+        large = path.stat().st_size > MAX_BYTES
+        if large and not head:
             return None, "large"
-        data = path.read_bytes()
-    except OSError:
-        return None, "unreadable"
+        with open(path, "rb") as fh:
+            data = fh.read(MAX_BYTES + 1)
+    except OSError as exc:
+        return None, f"unreadable ({type(exc).__name__})"
+    if len(data) > MAX_BYTES:  # also catches a file that grew, or one whose size was not known
+        large = True
+        data = data[:MAX_BYTES]
+        data = data[:data.rfind(b"\n") + 1] or data
     text = decode(data, texty)
-    return (text, "") if text is not None else (None, "binary")
+    if text is None:
+        return None, "binary"
+    return text, "large" if large else ""

@@ -302,7 +302,7 @@ def test_cli_output_is_safe_and_fail_on_works(project, capsys):
 
 def test_cli_rules(capsys):
     assert main(["rules"]) == 0
-    assert capsys.readouterr().out.count("\n") == 14
+    assert capsys.readouterr().out.count("\n") == 15
 
 
 def test_escaped_backslash_is_not_an_escape():
