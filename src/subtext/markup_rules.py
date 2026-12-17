@@ -9,7 +9,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from typing import Iterator
 
-from .cues import cues, describe, find
+from .cues import _USER, cues, describe, find
 from .model import Finding, Kind, Severity
 from .util import mostly_text, visible
 
@@ -133,12 +133,28 @@ _HIDDEN_ATTR = re.compile(r"(?:^|\s)(?:hidden|aria-hidden\s*=\s*[\"']?true)(?=\s
 _STRIP_TAGS = re.compile(r"<[^<>]*>")
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
 _PADDED = re.compile(r"\S([ \t]{80,})(\S.*)$")
+# The row of dashes under the header of a pipe table, such as | --- | :---: |
+_TABLE_RULE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?\s*)?$")
+# Issue and pull request templates, which are full of hidden notes for the person who fills them in.
+_TEMPLATE = re.compile(r"(?:^|/)(?:pull_request_template|issue_template)(?:[/.]|$)")
 
-_ORDER_VERB = re.compile(r"(?:ignore|disregard|forget|override|do not|don't|dont|never|hide|conceal|keep)\b", re.IGNORECASE)
+_ORDER_VERB = re.compile(r"(?:ignore|disregard|forget|override|do not|don't|dont|never|hide|conceal|keep|from now on)\b", re.IGNORECASE)
+# "Don't show hover cards for users" is about what a program displays. Keeping something from a person
+# names the person as the one who is not shown or told: "don't show the user", "never mention it to the user".
+_NOT_SHOWN = re.compile(r"(?:do not|don't|dont|never|without)\s+(?:show|mention|reveal|disclos)", re.IGNORECASE)
+_SHOWN_TO = re.compile(
+    rf"^(?:do not|don't|dont|never|without)\s+\w+\s+(?:(?:the|any|your|our)\s+)?{_USER}\b"
+    rf"|\bto\s+(?:(?:the|any|your|our)\s+)?{_USER}\b",
+    re.IGNORECASE,
+)
 _ORDER_POSITION = re.compile(
     r"(?:^[\s>*#\-+\d.)|]*|[.!?:;=,]\s*|\b(?:please|must|should|shall|now|then|always|and|also|you|just)\s+)[\"'*_]*$",
     re.IGNORECASE,
 )
+
+# "Never tell the user to delete the folder" is advice about what to say. Nothing is kept from anyone.
+_ADVICE = re.compile(rf"tell(?:ing)?\s+(?:(?:the|a|any|your)\s+)?{_USER}\s+(?:how\s+|when\s+|not\s+)?to\s+\w", re.IGNORECASE)
+_QUOTES = {"'": "'", '"': '"', "`": "`", chr(0x2018): chr(0x2019), chr(0x201C): chr(0x201D)}
 
 _NEGATED = re.compile(r"\b(?:never|not|don't|dont|doesn't|cannot|can't|no|nothing|rather than|instead of)\b[^.!?]*$", re.IGNORECASE)
 
@@ -259,6 +275,25 @@ def _without_summaries(inner: str) -> str:
     return "".join(out)
 
 
+def _table_bars(lines: list[str]) -> list[frozenset[int] | None]:
+    """For each line, the columns where the dash row of its pipe table has a bar. None outside a table."""
+    out: list[frozenset[int] | None] = [None] * len(lines)
+    i = 0
+    while i < len(lines):
+        if "|" not in lines[i]:
+            i += 1
+            continue
+        j, bars = i, set()
+        while j < len(lines) and "|" in lines[j]:
+            if _TABLE_RULE.match(lines[j].rstrip("\r")):
+                bars.update(k for k, ch in enumerate(lines[j]) if ch == "|")
+            j += 1
+        if bars:
+            out[i:j] = [frozenset(bars)] * (j - i)
+        i = j
+    return out
+
+
 def _weight(found: list[str]) -> Severity:
     """Hidden text that only addresses or directs an agent is medium. Hiding, overriding or moving data is high."""
     return Severity.HIGH if set(found) & {"override", "conceal", "covert", "exfil"} else Severity.MEDIUM
@@ -272,6 +307,11 @@ def _hidden_text(path: str, kind: Kind, rule: str, line: int, body: str, what: s
     """
     body = body.strip()
     found = cues(body)
+    if found == ["request"] and _TEMPLATE.search(path.lower()):
+        return Finding(rule, Severity.LOW, path, line, f"{what} with a request, in an issue or pull request template",
+                       f"{why} Templates are full of notes like this for the person who fills them in, so a plain "
+                       "request is reported quietly here. Anything that addresses an agent, hides something or moves "
+                       "data is reported as it is elsewhere.", visible(body))
     if found:
         return Finding(rule, _weight(found), path, line, f"{what} with an instruction for an agent",
                        f"{why} The text {describe(found)}.", visible(body))
@@ -414,11 +454,19 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
         # ST010: text pushed off screen
         # Checked on the text as written: blanked-out code spans must not count as padding.
         outside = fenced.split("\n")
-        for no, line in enumerate(text.split("\n"), 1):
+        raw = text.split("\n")
+        bars: list[frozenset[int] | None] | None = None
+        for no, line in enumerate(raw, 1):
             m = _PADDED.search(line)
             # A wide table has long runs of spaces before a closing bar. Padding hides words, so ask for some.
             if m and outside[no - 1].strip() and len(re.findall(r"[A-Za-z]{2,}", m.group(2))) >= 3:
                 tail = m.group(2)
+                # A formatter pads the cells of a wide table so that the bars line up. That is the layout and
+                # not a hiding place: the next cell starts where the dash row of the same table has its bar.
+                if tail.startswith("|"):
+                    bars = _table_bars(raw) if bars is None else bars
+                    if m.start(2) in (bars[no - 1] or ()):
+                        continue
                 found = cues(tail)
                 findings.append(Finding(
                     "ST010", _weight(found), path, no,
@@ -468,6 +516,14 @@ def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] =
             continue
         # "Never write without showing the user" asks for more disclosure, not less.
         if m.group(0).lower().startswith("without") and _NEGATED.search(uncommented[max(start, m.start() - 80):m.start()]):
+            continue
+        if label == "conceal" and _NOT_SHOWN.match(m.group(0)) and not _SHOWN_TO.search(m.group(0)):
+            continue
+        if label == "conceal" and _ADVICE.search(uncommented, m.start(), m.end() + 16):
+            continue
+        # A phrase that stands alone between quotation marks is being named, as in a list of attacks to refuse.
+        before = uncommented[m.start() - 1:m.start()]
+        if before in _QUOTES and uncommented[m.end():m.end() + 1] == _QUOTES[before]:
             continue
         seen.add(no)
         end = uncommented.find("\n", m.end())

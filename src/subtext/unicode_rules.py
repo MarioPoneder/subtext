@@ -246,7 +246,10 @@ class UnicodeScan:
 
             vs = "".join(c for c in run if _is_vs(ord(c)))
             supplement = any(ord(c) >= 0xE0100 for c in vs)
-            if len(vs) >= 2 or (supplement and not (before and ord(before) >= 0x2E80)):
+            # An emoji selector typed or pasted twice ("warning sign, VS16, VS16") is a slip. A few copies of
+            # the one selector carry nothing; a long run is still reported.
+            doubled = len(vs) < RUN_THRESHOLD and vs in (chr(0xFE0E) * len(vs), chr(0xFE0F) * len(vs))
+            if (len(vs) >= 2 and not doubled) or (supplement and not (before and ord(before) >= 0x2E80)):
                 self._selectors(no, col, vs, note)
 
             zw = "".join(c for c in run if ord(c) in ZERO_WIDTH)
