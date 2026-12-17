@@ -66,8 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--as", dest="as_name", metavar="NAME",
                       help="with -, treat standard input as a file with this name, such as CLAUDE.md")
     scan.add_argument("-v", "--verbose", action="store_true", help="full report with details and fixes (Markdown)")
-    scan.add_argument("--format", choices=["text", "md", "json"], default="text",
-                      help="text: short summary (default); md: full Markdown report; json: everything")
+    scan.add_argument("--format", choices=["text", "md", "json", "sarif"], default="text",
+                      help="text: short summary (default); md: full Markdown report; json: everything; "
+                           "sarif: SARIF 2.1.0 for GitHub code scanning")
     scan.add_argument("-o", "--output", type=Path, help="write the report to a file")
     scan.add_argument("--fail-on", choices=[s.value for s in Severity],
                       help="exit with status 1 if any finding is at or above this severity (for CI). "
@@ -124,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.format == "json":
         text = json.dumps(report.to_dict(), indent=2, ensure_ascii=True) + "\n"
+    elif args.format == "sarif":
+        from .sarif import render_sarif
+
+        text = json.dumps(render_sarif(report), indent=2, ensure_ascii=True) + "\n"
     elif args.format == "md" or args.verbose:
         text = render_markdown(report)
     else:
