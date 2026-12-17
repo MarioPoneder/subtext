@@ -10,7 +10,8 @@ RULES: dict[str, tuple[str, str]] = {
         "Delete them unless the line holds right-to-left text that needs them.",
     ),
     "ST003": (
-        "Zero-width and other invisible characters. A long run can carry an encoded message; single ones split words to get past filters",
+        "Zero-width and other invisible characters. A long run, or many spread over one line, can carry an encoded message; "
+        "single ones split words to get past filters",
         "Delete them. Look closely at any long run before you do.",
     ),
     "ST004": (
