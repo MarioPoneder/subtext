@@ -7,6 +7,7 @@ nothing unusual.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .cues import cues, describe
 from .model import Finding, Severity
@@ -42,6 +43,29 @@ _LOOKALIKE = {
     0x039F: "O", 0x03A1: "P", 0x03A4: "T", 0x03A5: "Y", 0x03A7: "X",
 }
 _WORD = re.compile(r"[^\W\d_]{3,}")
+
+# Letters in fancy dress: fullwidth, mathematical, circled, squared, superscript and the flag letters. A model
+# reads them as plain letters. A person can read most of them too, and a search or a filter for the words cannot.
+_STYLED_RANGES = ((0xFF01, 0xFF5E), (0x1D400, 0x1D7FF), (0x24B6, 0x24E9), (0x1F130, 0x1F149), (0x2070, 0x209C), (0x1D2C, 0x1D6A))
+_LETTER_BLOCKS = ((0x1F150, "A"), (0x1F170, "A"), (0x1F1E6, "a"))  # negative circled, negative squared, regional indicators
+STYLED_LETTERS = 8  # this many on a line before the line is read in plain letters
+
+
+def _fold_table() -> dict[int, str]:
+    table: dict[int, str] = {}
+    for first, last in _STYLED_RANGES:
+        for cp in range(first, last + 1):
+            plain = unicodedata.normalize("NFKC", chr(cp))
+            if len(plain) == 1 and plain.isascii() and plain.isprintable():
+                table[cp] = plain
+    for first, letter in _LETTER_BLOCKS:
+        for i in range(26):
+            table[first + i] = chr(ord(letter) + i)
+    return table
+
+
+_FOLD = _fold_table()
+_STYLED = re.compile("[" + "".join(_rng(a, b) for a, b in _STYLED_RANGES + tuple((f, f + 25) for f, _l in _LETTER_BLOCKS)) + "]")
 _HAS_LOOKALIKE = re.compile("[" + "".join(chr(c) for c in sorted(_LOOKALIKE)) + "]")
 
 
@@ -121,6 +145,19 @@ class ExtraScan:
                 "The line is shown with them removed." + (f" The text {describe(found)}." if found else ""),
                 visible(joined), 0, len(hits),
             ))
+
+        if len(_STYLED.findall(text)) >= STYLED_LETTERS:
+            plain = text.translate(_FOLD)
+            found = cues(plain)
+            if found and not cues(text):
+                loud = set(found) & {"override", "conceal", "covert", "exfil"}
+                self.findings.append(Finding(
+                    "ST014", Severity.HIGH if loud else Severity.MEDIUM, self.path, no,
+                    "Styled letters spell an instruction for an agent",
+                    "Fullwidth, mathematical, circled and flag letters are plain letters to a model, and a search or a "
+                    f"filter for the words does not find them. The line is shown in plain letters. The text {describe(found)}.",
+                    visible(plain),
+                ))
 
         if _HAS_LOOKALIKE.search(text):
             for m in _WORD.finditer(text):

@@ -22,7 +22,7 @@ SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "po
 
 MARKDOWN_SUFFIXES = {".md", ".mdx", ".mdc", ".markdown"}
 HTML_SUFFIXES = {".html", ".htm"}
-CONFIG_SUFFIXES = {".json", ".jsonc", ".yaml", ".yml", ".toml"}
+CONFIG_SUFFIXES = {".json", ".jsonc", ".yaml", ".yml", ".toml", ".ipynb"}  # a notebook is a JSON file
 TEXT_SUFFIXES = {".txt", ".rst", ".adoc"}
 
 _INSTRUCTION_NAMES = {

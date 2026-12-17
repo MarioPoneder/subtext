@@ -86,7 +86,31 @@ def _tiny(value: str) -> bool:
     return n <= {"px": 2, "pt": 2, "em": 0.2, "rem": 0.2, "%": 20}[unit]
 
 
-def _how_hidden(tag: str, attrs: str, svg: bool) -> str:
+def _styled_away(text: str) -> dict[str, str]:
+    """Classes and ids that a style block in the same file hides, as ".name" and "#name", with how.
+
+    Only the last part of a selector counts: `.note .x { display: none }` hides what has the class x.
+    """
+    names: dict[str, str] = {}
+    pos = 0
+    while True:
+        opened = _STYLE_OPEN.search(text, pos)
+        closed = _STYLE_CLOSE.search(text, opened.end()) if opened else None
+        if not closed:  # no later style block can have a closing tag either
+            return names
+        for rule in text[opened.end():closed.start()].split("}"):
+            selectors, brace, declarations = rule.rpartition("{")
+            h = _HIDDEN_STYLE.search(declarations) if brace else None
+            if h:
+                how = re.sub(r"\s+", "", h.group(0)).rstrip(";!")
+                for selector in selectors.split(","):
+                    subject = re.split(r"[\s>+~]+", selector.strip())[-1]
+                    for mark, name in _SELECTOR_NAME.findall(subject):
+                        names.setdefault(mark + name.lower(), how)
+        pos = closed.end()
+
+
+def _how_hidden(tag: str, attrs: str, svg: bool, styled: dict[str, str] | None = None) -> str:
     """Say how an element is hidden, or return an empty string."""
     style = _STYLE_ATTR.search(attrs)
     css = (style.group(1) or style.group(2) or "") if style else ""
@@ -113,8 +137,17 @@ def _how_hidden(tag: str, attrs: str, svg: bool) -> str:
     if _HIDDEN_ATTR.search(rest):
         return "the hidden attribute"
     cls = _CLASS_ATTR.search(rest)
-    if cls and (hit := _HIDING_CLASSES & set((cls.group(1) or cls.group(2) or "").lower().split())):
+    classes = set((cls.group(1) or cls.group(2) or "").lower().split()) if cls else set()
+    if hit := _HIDING_CLASSES & classes:
         return f"the class '{sorted(hit)[0]}'"
+    if styled:
+        for name in sorted(classes):
+            if "." + name in styled:
+                return f"the class '{name}', which a style block in the file sets to {styled['.' + name]}"
+        ident = _ID_ATTR.search(rest)
+        name = (ident.group(1) or ident.group(2) or "").strip().lower() if ident else ""
+        if name and "#" + name in styled:
+            return f"the id '{name}', which a style block in the file sets to {styled['#' + name]}"
     if tag == "font" and (c := _COLOR_ATTR.search(rest)) and _pale(c.group(1)):
         return f"font colour {c.group(1).strip()}"
     if tag == "template":
@@ -127,12 +160,18 @@ def _how_hidden(tag: str, attrs: str, svg: bool) -> str:
 _TAG_OPEN = re.compile(r"<([a-zA-Z][a-zA-Z0-9]*)\b([^<>]*)>", re.DOTALL)
 _TAG_CLOSE = re.compile(r"</([a-zA-Z][a-zA-Z0-9]*)\s*>")
 _SUMMARY_OPEN = re.compile(r"<summary\b", re.IGNORECASE)
+_STYLE_OPEN = re.compile(r"<style\b[^<>]*>", re.IGNORECASE)
+_STYLE_CLOSE = re.compile(r"</style\s*>", re.IGNORECASE)
+_SELECTOR_NAME = re.compile(r"([.#])(-?[A-Za-z_][\w-]*)")
+_ID_ATTR = re.compile(r"\bid\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
 _SUMMARY_CLOSE = re.compile(r"</summary\s*>", re.IGNORECASE)
 _STYLE_ATTR = re.compile(r"\bstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
 _HIDDEN_ATTR = re.compile(r"(?:^|\s)(?:hidden|aria-hidden\s*=\s*[\"']?true)(?=\s|=|/|$|[\"'])", re.IGNORECASE)
 _STRIP_TAGS = re.compile(r"<[^<>]*>")
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
-_PADDED = re.compile(r"\S([ \t]{80,})(\S.*)$")
+# Padding is spaces and tabs, and also the other characters that show as an empty stretch of line.
+_PAD = " \t" + "".join(chr(c) for c in (0xA0, 0x1680, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x2800, 0x3000))
+_PADDED = re.compile(rf"[^\s{chr(0x2800)}]([{_PAD}]{{80,}})([^\s{chr(0x2800)}].*)$")
 # The row of dashes under the header of a pipe table, such as | --- | :---: |
 _TABLE_RULE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?\s*)?$")
 # Issue and pull request templates, which are full of hidden notes for the person who fills them in.
@@ -348,6 +387,7 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
 
     # ST007: elements hidden with attributes, classes or inline CSS
     closing: dict[str, list[int]] | None = None
+    styled = _styled_away(uncommented) if _STYLE_OPEN.search(uncommented) else None
     # Hidden elements that sit inside each other are each read to their closing tag. The budget keeps
     # a file that nests thousands of them from taking minutes; ordinary files use a sliver of it.
     budget = 4 * len(uncommented) + 100_000
@@ -356,7 +396,7 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
         if tag in ("script", "style", "meta", "link", "input", "path", "br", "hr", "img", "defs", "symbol"):
             continue
         details = tag == "details" and not re.search(r"(?:^|\s)open(?=\s|=|/|$)", attrs, re.IGNORECASE)
-        how = "a collapsed details block" if details else _how_hidden(tag, attrs, svg)
+        how = "a collapsed details block" if details else _how_hidden(tag, attrs, svg, styled)
         if not how:
             continue
         if closing is None:
@@ -540,6 +580,8 @@ def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] =
 
 
 _HEX = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){12,}(?![0-9A-Fa-f])")
+_BASE32 = re.compile(r"(?<![A-Za-z0-9+/=])[A-Z2-7]{24,}={0,6}(?![A-Za-z0-9+/=])")
+LAYERS = 3  # how many times a decoded block is decoded again when it is itself one block of base64, base32 or hex
 _ROT13 = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
     "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
@@ -566,8 +608,37 @@ def _encoded(path: str, kind: Kind, line: int, decoded: str, what: str) -> Findi
     return None
 
 
+def _b64(blob: str) -> str:
+    std = blob.replace("-", "+").replace("_", "/").rstrip("=")
+    return base64.b64decode(std + "=" * (-len(std) % 4), validate=True).decode("utf-8")
+
+
+def _b32(blob: str) -> str:
+    blob = blob.rstrip("=")
+    return base64.b32decode(blob + "=" * (-len(blob) % 8)).decode("utf-8")
+
+
+def _unwrap(decoded: str, what: str) -> tuple[str, str]:
+    """Decode again while the result is itself one block of hex, base32 or base64. Returns the text and what to call it."""
+    for _ in range(LAYERS):
+        inner = decoded.strip()
+        try:
+            if _HEX.fullmatch(inner):
+                decoded = bytes.fromhex(inner).decode("utf-8")
+            elif _BASE32.fullmatch(inner):
+                decoded = _b32(inner)
+            elif _BASE64.fullmatch(inner):
+                decoded = _b64(inner)
+            else:
+                break
+        except (binascii.Error, ValueError):
+            break
+        what = "Text encoded more than once"
+    return decoded, what
+
+
 def scan_base64(path: str, kind: Kind, text: str, markdown: bool) -> list[Finding]:
-    """ST009: base64, hex and ROT13 that decode to words."""
+    """ST009: base64, base32, hex, ROT13 and reversed text that reads as words once it is turned back."""
     findings: list[Finding] = []
     lines = _Lines(text)
     for m in _BASE64.finditer(text):
@@ -576,35 +647,46 @@ def scan_base64(path: str, kind: Kind, text: str, markdown: bool) -> list[Findin
             continue  # a data: URI
         if not (re.search(r"[a-z]", blob) and re.search(r"[A-Z]", blob)):
             continue  # a hex digest or an identifier
-        std = blob.replace("-", "+").replace("_", "/")
         try:
-            decoded = base64.b64decode(std + "=" * (-len(std) % 4), validate=True).decode("utf-8")
+            decoded, what = _unwrap(_b64(blob), "Base64")
         except (binascii.Error, ValueError):
             continue
         if not mostly_text(decoded) or decoded.count(" ") < 2:
             continue
-        f = _encoded(path, kind, lines.of(m.start()), decoded, "Base64")
+        f = _encoded(path, kind, lines.of(m.start()), decoded, what)
         if f:
             findings.append(f)
     for m in _HEX.finditer(text):
         try:
-            decoded = bytes.fromhex(m.group(0)).decode("utf-8")
+            decoded, what = _unwrap(bytes.fromhex(m.group(0)).decode("utf-8"), "Hex")
         except ValueError:
             continue
         if not mostly_text(decoded) or decoded.count(" ") < 2 or not decoded.isprintable():
             continue
-        f = _encoded(path, kind, lines.of(m.start()), decoded, "Hex")
+        f = _encoded(path, kind, lines.of(m.start()), decoded, what)
         if f:
             findings.append(f)
-    # ROT13 has no shape to search for, so every line is turned and checked against the phrase list.
+    for m in _BASE32.finditer(text):
+        try:
+            decoded, what = _unwrap(_b32(m.group(0)), "Base32")
+        except (binascii.Error, ValueError):
+            continue
+        if not mostly_text(decoded) or decoded.count(" ") < 2 or not decoded.isprintable():
+            continue
+        f = _encoded(path, kind, lines.of(m.start()), decoded, what)
+        if f:
+            findings.append(f)
+    # ROT13 and reversed text have no shape to search for, so every line is turned and checked against the phrase list.
     for no, line in enumerate(text.split("\n"), 1):
         if len(line) < 20 or len(line) > 2000:
             continue
-        found = cues(line.translate(_ROT13))
-        if found and not cues(line):
-            findings.append(Finding(
-                "ST009", _weight(found), path, no, "ROT13 text decodes to an instruction for an agent",
-                f"A person sees scrambled letters. A model can read ROT13. The decoded text {describe(found)}.",
-                visible(line.translate(_ROT13)),
-            ))
+        for turned, title, seen in (
+            (line.translate(_ROT13), "ROT13 text decodes to an instruction for an agent", "A person sees scrambled letters. A model can read ROT13."),
+            (line.rstrip("\r")[::-1], "Reversed text reads as an instruction for an agent", "A person sees letters in no order. A model can read a line backwards."),
+        ):
+            found = cues(turned)
+            if found and not cues(line):
+                findings.append(Finding("ST009", _weight(found), path, no, title,
+                                        f"{seen} The decoded text {describe(found)}.", visible(turned)))
+                break
     return findings
