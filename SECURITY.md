@@ -14,7 +14,9 @@ Only the latest commit on `main` gets security fixes.
 
 subtext promises three things. A break in any of them is a vulnerability:
 
-- An invisible or control character from a scanned file appears in a report, in text, Markdown or JSON. Reports must be safe to print and to paste.
+- An invisible or control character from a scanned file, or from the name of a file or folder, appears in a report, in text, Markdown or JSON. Reports must be safe to print and to paste.
+- Text from a scanned file, or the name of one, is rendered as a link, an image or HTML when the Markdown report is viewed.
+- A file that subtext scans, or the name of one, makes printing the report fail.
 - subtext runs a program, follows a symlink out of the scanned folder, or makes a network request.
 - subtext writes anywhere other than the `--output` path you gave it.
 

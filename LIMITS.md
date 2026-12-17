@@ -144,7 +144,8 @@ subtext reports what is in a file. It does not know what a given agent or model 
 ## The report itself
 
 - Decoded hidden text is printed as plain characters so that you can read it. It was written by whoever hid it. If you hand a report to an agent, the agent reads that text too.
-- Excerpts are cut at 100 characters. The part that matters can be past the cut. Every finding gives a line number, so open the file there. For invisible characters, `subtext reveal` prints the whole line with each one spelled out.
+- Excerpts are cut at 100 characters. The part that matters can be past the cut. Every finding gives a line number, so open the file there. For invisible characters, `subtext reveal` prints the whole line with each one spelled out. It lists a line for anything that does not draw: controls, format characters, private use characters, soft hyphens and blanks. A line whose only oddity is an ordinary no-break or typographic space is not listed.
+- The JSON report holds file names as they are, so that a tool can open the file. `json.dumps` escapes them. A program that prints a path from the JSON has to make it safe itself.
 - Single invisible characters are grouped into one finding per file, so one line in a report can stand for many places.
 - `--exclude` and `--ignore` silence findings for good. There is no baseline file and no way to accept one finding and keep the rule.
 

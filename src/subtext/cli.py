@@ -4,18 +4,48 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from . import __version__
-from .model import FileResult, Kind, Report, Severity
+from .files import classify, decode
+from .model import FileResult, Report, Severity
 from .report import render_markdown, render_text
 from .reveal import reveal
 from .rules import RULES
 from .scan import run, scan_text
 
 
+def _open_streams() -> None:
+    """Make sure printing a report cannot fail.
+
+    When output is piped or redirected on Windows, Python encodes it with the legacy code
+    page, and one character outside it raises UnicodeEncodeError in the middle of a report.
+    Reports are UTF-8 unless PYTHONIOENCODING says otherwise, and a character that still
+    cannot be encoded is written as an escape.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
+        try:
+            if encoding not in ("utf-8", "utf8") and not os.environ.get("PYTHONIOENCODING"):
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+            else:
+                reconfigure(errors="backslashreplace")
+        except (ValueError, OSError):
+            pass
+
+
+def _text(data: bytes) -> str:
+    text = decode(data)
+    return text if text is not None else data.decode("utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _open_streams()
     parser = argparse.ArgumentParser(
         prog="subtext",
         description="Find instructions that are hidden from people and readable by AI agents.",
@@ -63,7 +93,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if missed else 0
 
     if args.command == "reveal":
-        text = _stdin() if args.file == "-" else Path(args.file).read_bytes().decode("utf-8", errors="replace")
+        if args.file == "-":
+            text = _stdin()
+        else:
+            try:
+                text = _text(Path(args.file).read_bytes())
+            except OSError as exc:
+                parser.error(f"cannot read {args.file}: {exc.strerror or type(exc).__name__}")
         sys.stdout.write(reveal(text))
         return 0
 
@@ -77,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         findings = [f for f in scan_text(name, _stdin()) if f.rule not in ignore]
         report = Report(version=__version__, root="standard input", files_read=1)
         if findings:
-            report.files.append(FileResult(name, Kind.DOCS, findings))
+            report.files.append(FileResult(name, classify(name), findings))
     else:
         roots = [Path(p) for p in args.paths]
         missing = [str(p) for p in roots if not p.exists()]
@@ -92,7 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         text = render_text(report)
     if args.output:
-        args.output.write_text(text, encoding="utf-8")
+        # Always UTF-8 with LF, whatever the platform, so a report is the same file everywhere.
+        args.output.write_text(text, encoding="utf-8", errors="backslashreplace", newline="\n")
         print(f"Wrote {args.output} ({len(report.findings)} findings)", file=sys.stderr)
     else:
         sys.stdout.write(text)
@@ -105,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _stdin() -> str:
-    return sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    return _text(sys.stdin.buffer.read())
 
 
 if __name__ == "__main__":

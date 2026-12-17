@@ -36,6 +36,11 @@ NAMES = {
 }
 
 
+# Assigned characters that are neither controls nor spaces and still draw nothing: the braille blank,
+# two Khmer vowels, the Mongolian variation selectors and the Khitan filler.
+BLANK = {0x2800, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x16FE4}
+
+
 def char_name(ch: str) -> str:
     cp = ord(ch)
     return NAMES.get(cp) or unicodedata.name(ch, f"U+{cp:04X}").lower()
@@ -48,7 +53,23 @@ def _printable(ch: str) -> bool:
     if cat[0] in "CZ":  # control, format, private use, unassigned, separators
         return False
     cp = ord(ch)
-    return not (0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF or cp in NAMES)
+    return not (0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF or cp in NAMES or cp in BLANK)
+
+
+def spell(ch: str) -> str:
+    return f"<U+{ord(ch):04X}>"
+
+
+def safe(text: str) -> str:
+    """Spell out every character that would not show, and change nothing else.
+
+    For text that is printed as it is: file names, titles and details. Control characters,
+    escape sequences, bidi controls, invisible characters, line breaks and lone surrogates
+    all become <U+XXXX>, so none of them reaches a terminal, a log or a rendered report.
+    """
+    if text.isascii() and text.isprintable():
+        return text
+    return "".join(ch if _printable(ch) else spell(ch) for ch in text)
 
 
 def visible(text: str, limit: int = 100) -> str:
@@ -73,7 +94,7 @@ def visible(text: str, limit: int = 100) -> str:
         elif _printable(ch):
             out.append(ch)
         else:
-            out.append(f"<U+{ord(ch):04X}>")
+            out.append(spell(ch))
     s = "".join(out)
     if len(s) > limit:
         s = s[: limit - 3].rstrip() + "..."

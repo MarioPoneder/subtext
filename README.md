@@ -23,7 +23,7 @@ subtext reads a repository and reports the text a person is not shown.
 
 - **One screen by default.** Each file, its worst findings, and the hidden text decoded. `--verbose` gives the full report with fixes.
 - **Read only.** It runs nothing, changes no file and makes no network request.
-- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`.
+- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`. In the Markdown report, text from a file sits in a code span, so none of it is rendered as a link, an image or HTML.
 - **Nothing to install around it.** Python 3.11 or later, standard library only.
 
 ## Quick start
@@ -81,6 +81,8 @@ subtext selftest                    # check that each trick is caught on this ma
 ```
 
 `--user` is worth running after you install a skill or a plugin. Those files are loaded for every project, and few people read them first.
+
+Reports are UTF-8 on every platform, also when the output is piped or redirected on Windows. Set `PYTHONIOENCODING` to choose another encoding; a character it cannot hold is written as an escape. The names of files and folders are printed with the same care as hidden text, so a control character in a name comes out as `<U+001B>`.
 
 ## In CI
 

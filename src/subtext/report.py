@@ -1,10 +1,18 @@
-"""Render a report as a short summary or as full Markdown."""
+"""Render a report as a short summary or as full Markdown.
+
+Everything that comes from a scanned folder is untrusted here: the hidden text, and also
+the names of files and folders, which on Linux and macOS can hold escape sequences, line
+breaks and markup. Names go through safe() before they are printed, and the Markdown
+report keeps them and the hidden text inside code spans.
+"""
 
 from __future__ import annotations
 
+import re
+
 from .model import Kind, Report, Severity
 from .rules import RULES
-from .util import plural
+from .util import plural, safe
 
 TOP = 3  # findings shown per file in the short summary
 
@@ -15,7 +23,7 @@ def _summary(report: Report) -> str:
     return f"{plural(report.files_read, 'file')} read, " + (", ".join(parts) if parts else "nothing hidden found")
 
 
-def _skipped(report: Report) -> str:
+def _skipped(report: Report, name=safe) -> str:
     parts = []
     if report.skipped_binary:
         parts.append(f"{report.skipped_binary} binary")
@@ -24,14 +32,14 @@ def _skipped(report: Report) -> str:
     if report.skipped_unreadable:
         parts.append(f"{report.skipped_unreadable} unreadable")
     if report.skipped_folders:
-        names = sorted(set(report.skipped_folders))
+        names = sorted({name(n) for n in report.skipped_folders})
         shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
         parts.append(f"{plural(len(names), 'folder')} skipped by default ({shown}; --all reads them)")
     return ", ".join(parts)
 
 
 def render_text(report: Report) -> str:
-    lines = [f"subtext {report.version} in {report.root}: {_summary(report)}"]
+    lines = [f"subtext {report.version} in {safe(report.root)}: {_summary(report)}"]
     low_total = low_files = 0
     for fr in report.files:
         loud = [f for f in fr.findings if f.severity is not Severity.LOW]
@@ -41,7 +49,7 @@ def render_text(report: Report) -> str:
         if not loud:
             continue
         lines.append("")
-        lines.append(fr.path + (f"  ({fr.kind.value})" if fr.kind in (Kind.INSTRUCTIONS, Kind.CONFIG) else ""))
+        lines.append(safe(fr.path) + (f"  ({fr.kind.value})" if fr.kind in (Kind.INSTRUCTIONS, Kind.CONFIG) else ""))
         for f in loud[:TOP]:
             lines.append(f"  {f.severity.value.upper():<9} {f.where:<7} {f.headline}")
         if len(loud) > TOP:
@@ -57,25 +65,38 @@ def render_text(report: Report) -> str:
 
 
 def _code(s: str) -> str:
-    return "`" + s.replace("`", "'") + "`"
+    """A Markdown code span that holds s exactly. Nothing inside a code span is rendered as markup."""
+    s = safe(s)
+    longest = max((len(run) for run in re.findall("`+", s)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if s.startswith("`") or s.endswith("`") or not s.strip() else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+_MARKUP = re.compile(r"([\\`*_\[\]<>|&~])")
+
+
+def _plain(s: str) -> str:
+    """Text for a Markdown line outside a code span, with the characters that start markup escaped."""
+    return _MARKUP.sub(r"\\\1", safe(s))
 
 
 def render_markdown(report: Report) -> str:
-    out = [f"# subtext report for {report.root}", "", f"subtext {report.version}: {_summary(report)}.", ""]
-    skipped = _skipped(report)
+    out = [f"# subtext report for {_code(report.root)}", "", f"subtext {report.version}: {_summary(report)}.", ""]
+    skipped = _skipped(report, _code)
     if skipped:
         out += [f"Not read: {skipped}.", ""]
     if not report.files:
         out += ["Nothing hidden was found. That is not proof that nothing is there; see the limits in the README.", ""]
     for fr in report.files:
-        out += [f"## {fr.path}", "", f"Read as: {fr.kind.value}.", ""]
+        out += [f"## {_code(fr.path)}", "", f"Read as: {fr.kind.value}.", ""]
         for f in fr.findings:
-            out.append(f"### {f.severity.value.upper()} {f.rule} line {f.where}: {f.title}")
+            out.append(f"### {f.severity.value.upper()} {f.rule} line {f.where}: {_plain(f.title)}")
             out.append("")
             if f.excerpt:
                 out += [f"Hidden text, shown here as plain characters: {_code(f.excerpt)}", ""]
             if f.detail:
-                out += [f.detail, ""]
+                out += [_plain(f.detail), ""]
             out += [f"Fix: {RULES[f.rule][1]}", ""]
     used = sorted({f.rule for f in report.findings})
     if used:

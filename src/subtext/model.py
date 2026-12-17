@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+from .util import safe
+
+TITLE_LIMIT = 200
+
 
 class Severity(str, Enum):
     LOW = "low"
@@ -43,6 +47,15 @@ class Finding:
     excerpt: str = ""  # what was hidden, made visible and safe to print
     col: int = 0
     count: int = 1
+
+    def __post_init__(self) -> None:
+        # Every rule builds its findings here, so this is the one place that keeps the promise in the
+        # README: whatever a rule copied out of a file, no invisible or control character gets into a report.
+        self.title = safe(self.title)
+        if len(self.title) > TITLE_LIMIT:
+            self.title = self.title[: TITLE_LIMIT - 3] + "..."
+        self.detail = safe(self.detail)
+        self.excerpt = safe(self.excerpt)
 
     def to_dict(self) -> dict:
         return {
