@@ -36,4 +36,4 @@ In short:
 - The instruction check is a short English phrase list. It sets the severity of hidden text. It does not understand the text.
 - Detection has not been measured against attacks found in the wild.
 - Reports quote decoded hidden text as visible characters. That text was written by whoever hid it. Do not hand a report to an agent as trusted input.
-- Only UTF-8 text files up to 1 MB are read. Other files are counted as skipped.
+- Only text files up to 1 MB are read: UTF-8, UTF-16 and UTF-32. Other files are counted as skipped.

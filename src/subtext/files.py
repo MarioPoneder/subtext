@@ -88,6 +88,19 @@ def is_config(rel: str) -> bool:
     return os.path.splitext(rel.lower())[1] in CONFIG_SUFFIXES
 
 
+_TEXT_SUFFIXES = MARKDOWN_SUFFIXES | HTML_SUFFIXES | CONFIG_SUFFIXES | TEXT_SUFFIXES | {".svg", ".xml", ".ipynb"}
+
+
+def is_texty(rel: str) -> bool:
+    """True when the name says the file is text: a document, a config file or a named agent file.
+
+    Such a file is never skipped as binary. One NUL byte is enough to make git, grep and a
+    diff view call a file binary, and an agent reads the text around it all the same.
+    """
+    name = rel.lower().rsplit("/", 1)[-1]
+    return os.path.splitext(name)[1] in _TEXT_SUFFIXES or name in _INSTRUCTION_NAMES or name in _CONFIG_NAMES
+
+
 def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: list[str] | None = None) -> Iterator[Path]:
     """Yield the files under root, in a stable order. Symlinks are not followed."""
     if root.is_file():
@@ -126,13 +139,16 @@ def _excluded(rel: str, excludes: list[str]) -> bool:
     return False
 
 
-def decode(data: bytes) -> str | None:
+def decode(data: bytes, texty: bool = False) -> str | None:
     """Decode a text file. Returns None for binary data.
 
     UTF-8 first. UTF-16 and UTF-32 are recognised by their byte order mark, or by the zero
-    bytes that plain text in those encodings is full of. Anything else without zero bytes is
-    read as ASCII with every other byte replaced, so that an old encoding is not a place to
-    hide markup or phrases.
+    bytes that plain text in those encodings is full of. Anything else is read as UTF-8 with
+    each invalid byte replaced by U+FFFD, the way an agent's file reader does it, so that
+    one bad byte or an old encoding is not a way to switch the character rules off.
+
+    texty says the file is text by its name (see is_texty). Such a file is never binary:
+    it is returned with its NUL bytes in place, and scan_text reports and removes them.
     """
     for bom, name in ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
                       (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
@@ -140,30 +156,28 @@ def decode(data: bytes) -> str | None:
             try:
                 return data.decode(name)
             except UnicodeDecodeError:
-                return None
+                break  # the mark is wrong or the file is cut short: fall through and read what is there
     if b"\x00" in data:
         head = data[:4096]
-        if len(head) >= 8 and len(head) % 2 == 0:
+        head = head[:len(head) - len(head) % 2]
+        if len(head) >= 8:
             even, odd = head[0::2].count(0), head[1::2].count(0)
             for zeros, other, name in ((odd, even, "utf-16-le"), (even, odd, "utf-16-be")):
-                if zeros > len(head) * 0.3 and other < len(head) * 0.02 and len(data) % 2 == 0:
-                    try:
-                        return data.decode(name)
-                    except UnicodeDecodeError:
-                        return None
-        return None
+                if zeros > len(head) * 0.3 and other < len(head) * 0.02:
+                    return data.decode(name, errors="replace")
+        if not texty:
+            return None
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         pass
     # Control bytes mean this is not text in any common single-byte encoding.
-    if sum(1 for b in data[:4096] if b < 9 or 13 < b < 32) > 0:
+    if not texty and sum(1 for b in data[:4096] if b < 9 or 13 < b < 32) > 0:
         return None
-    # The encoding is unknown, so only the ASCII part can be trusted. Every other byte becomes U+FFFD.
-    return data.decode("ascii", errors="replace")
+    return data.decode("utf-8", errors="replace")
 
 
-def read_text(path: Path) -> tuple[str | None, str]:
+def read_text(path: Path, texty: bool = False) -> tuple[str | None, str]:
     """Return (text, reason). Text is None when the file is skipped; reason says why."""
     try:
         if path.stat().st_size > MAX_BYTES:
@@ -171,5 +185,5 @@ def read_text(path: Path) -> tuple[str | None, str]:
         data = path.read_bytes()
     except OSError:
         return None, "unreadable"
-    text = decode(data)
+    text = decode(data, texty)
     return (text, "") if text is not None else (None, "binary")

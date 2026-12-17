@@ -7,10 +7,11 @@ from pathlib import Path
 
 from . import __version__
 from .extra_chars import ExtraScan, scan_trailing
-from .files import USER_PATHS, classify, is_config, is_html, is_markdown, read_text, walk
+from .files import USER_PATHS, classify, is_config, is_html, is_markdown, is_texty, read_text, walk
 from .markup_rules import mask_code, scan_base64, scan_markup, scan_phrases
 from .model import FileResult, Finding, Kind, Report, Severity
 from .unicode_rules import UnicodeScan
+from .util import plural
 
 _AGENT_DIRS = ("/.claude/", "/.codex/", "/.cursor/", "/.gemini/", "/.github/", "/.windsurf/", "/.roo/", "/.kiro/",
                "/.clinerules/", "/.agents/", "/.claude-plugin/", "/.codex-plugin/")
@@ -25,8 +26,13 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
     config = is_config(rel)
 
     code = kind is Kind.OTHER and not config and not rel.lower().endswith((".txt", ".log", ".csv", ".svg", ".xml"))
+    # NUL bytes come out first. An agent reads the text around them, so the rules must see it joined up.
+    nul = text.count("\x00")
+    nul_line = text.count("\n", 0, text.index("\x00")) + 1 if nul else 0
+    if nul:
+        text = text.replace("\x00", "")
     uni = UnicodeScan(rel, escapes=config or kind is Kind.CONFIG, entities=markdown or html,
-                      controls=not code and chr(0xFFFD) not in text, code=code)
+                      controls=not code, code=code)
     masked = mask_code(text).split("\n") if markdown and "&" in text else None
     for no, line in enumerate(text.split("\n"), 1):
         if line.endswith("\r"):
@@ -34,6 +40,13 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
         if not line.isascii() or "\\" in line or "&" in line or not line.isprintable():
             uni.line(no, line, masked[no - 1] if masked and not config else None)
     findings = uni.finish()
+    if nul and not code:
+        findings.append(Finding(
+            "ST005", Severity.HIGH, rel, nul_line, f"{plural(nul, 'NUL byte')} in a text file",
+            "One NUL byte makes git, grep and most diff views treat the whole file as binary and show none of it. "
+            "An agent still reads the text. subtext read the file with the NUL bytes taken out.",
+            "", 0, nul,
+        ))
     extra = ExtraScan(rel, code)
     for no, line in enumerate(text.split("\n"), 1):
         if not line.isascii():
@@ -95,7 +108,8 @@ def run(
         if real in seen:
             continue
         seen.add(real)
-        text, reason = read_text(path)
+        rel = path.name if root.is_file() else path.relative_to(root).as_posix()
+        text, reason = read_text(path, is_texty(rel))
         if text is None:
             if reason == "binary":
                 report.skipped_binary += 1
@@ -105,7 +119,6 @@ def run(
                 report.skipped_unreadable += 1
             continue
         report.files_read += 1
-        rel = path.name if root.is_file() else path.relative_to(root).as_posix()
         # Classify with the folders above the root too, so `subtext scan .claude/skills` still knows what it is reading.
         kind = classify(rel)
         if kind in (Kind.DOCS, Kind.OTHER):
