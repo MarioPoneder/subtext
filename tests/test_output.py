@@ -90,7 +90,7 @@ def test_markdown_report_renders_nothing_from_a_file():
     assert any(line.startswith("## ``docs/evil<U+001B>") and line.endswith("|.md``") for line in headings)
     # Markup that a rule copied into a title is escaped, so it is shown and not followed.
     assert "![x](https://example.invalid" not in md and "[y](https://example.invalid" not in md
-    assert "\\[x\\]" in md
+    assert "[x]" not in md.replace("\\[x\\]", "")  # wherever the bracket is copied, it is escaped
     for line in md.split("\n"):
         if line.startswith("Hidden text, shown here"):
             assert line.count("`") == 2 and line.endswith("`")
