@@ -51,6 +51,9 @@ def _skipped(report: Report, name=safe) -> str:
         parts.append(f"{plural(count('link'), 'link')} out of the scanned folder" + named("link"))
     if count("broken link"):
         parts.append(f"{plural(count('broken link'), 'broken link')}" + named("broken link"))
+    if count("missing"):
+        parts.append(f"{plural(count('missing'), 'listed file')} that {'does' if count('missing') == 1 else 'do'} not exist"
+                     + named("missing"))
     if report.skipped_folders:
         names = sorted({name(n) for n in report.skipped_folders})
         shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")

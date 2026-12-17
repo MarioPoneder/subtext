@@ -117,6 +117,18 @@ def loads_itself(rel: str) -> bool:
     return any("/" + d in low for d in _INSTRUCTION_DIRS + _CONFIG_DIRS if d.startswith("."))
 
 
+def skipped_by_default(rel: str) -> bool:
+    """True for a path that a folder scan would leave out: lock files, minified files, and what sits in a skipped folder.
+
+    Used for a list of changed files, so that the list is treated like the folder it came from.
+    """
+    parts = rel.split("/")
+    name = parts[-1]
+    if name in SKIP_NAMES or name.lower().endswith(SKIP_SUFFIXES):
+        return True
+    return any(part in SKIP_DIRS for part in parts[:-1]) and not loads_itself(rel)
+
+
 def is_agent_folder(rel: str) -> bool:
     """True when files in this folder would be agent instructions or agent config."""
     return classify(rel + "/x.md") is Kind.INSTRUCTIONS or classify(rel + "/x.json") is Kind.CONFIG

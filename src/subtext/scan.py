@@ -7,7 +7,8 @@ from pathlib import Path
 
 from . import __version__
 from .extra_chars import ExtraScan, scan_trailing
-from .files import MAX_BYTES, USER_PATHS, classify, is_agent_folder, is_config, is_html, is_markdown, is_texty, read_text, walk
+from .files import (MAX_BYTES, USER_PATHS, _excluded, classify, is_agent_folder, is_config, is_html, is_markdown,
+                    is_texty, read_text, skipped_by_default, walk)
 from .markup_rules import mask_code, scan_base64, scan_markup, scan_phrases
 from .model import FileResult, Finding, Kind, Report, Severity
 from .unicode_rules import UnicodeScan
@@ -109,11 +110,19 @@ def run(
     include_all: bool = False,
     user: bool = False,
     home: Path | None = None,
+    listed: bool = False,
 ) -> Report:
+    """Scan the roots and return a report.
+
+    With listed, the roots are a list of files somebody else drew up, such as the files a pull
+    request changed. They are then treated like the folder they came from: the default skips
+    and the exclude patterns apply to each, and a name that no longer exists is noted and passed over.
+    """
     excludes = excludes or []
     ignore = ignore or set()
     home = home or Path(os.path.expanduser("~"))
-    report = Report(version=__version__, root=", ".join(r.resolve().name or "/" for r in roots))
+    names = [r.resolve().name or "/" for r in roots]
+    report = Report(version=__version__, root=", ".join(names) if len(names) <= 3 else f"{len(names)} paths")
     extra: dict[str, tuple[Kind, list[Finding]]] = {}  # findings about a path that is not a file that was read
 
     def unread(shown: str, kind: Kind, finding: Finding) -> None:
@@ -141,6 +150,14 @@ def run(
     targets: list[tuple[Path, Path, str]] = []  # (root, file, prefix shown before the relative path)
     many = len(roots) > 1
     for root in roots:
+        if listed and not root.exists():
+            report.not_read.append((root.as_posix(), "missing", ""))
+            continue
+        if root.is_file() and not root.is_absolute():
+            # A file named by a relative path keeps that path, so the exclude patterns and the default skips can see it.
+            named = root.as_posix()
+            if _excluded(named, excludes) or (listed and not include_all and skipped_by_default(named)):
+                continue
         prefix = (root.as_posix().rstrip("/") + "/") if many and root.is_dir() else ""
         links: list[tuple[str, str, str]] = []
         for path in walk(root, excludes, include_all, report.skipped_folders, links):
@@ -159,7 +176,12 @@ def run(
     # name that makes it an agent file if there is one, because that is the name an agent loads it by.
     chosen: dict[Path, tuple[int, str, Kind]] = {}
     for i, (root, path, _prefix) in enumerate(targets):
-        rel = path.name if root.is_file() else path.relative_to(root).as_posix()
+        if root.is_file():
+            # The path as it was given, when it is relative: `subtext scan docs/a.md src/a.md` must tell the two apart,
+            # and .claude/commands/x.md is an agent file only with its folders.
+            rel = path.name if root.is_absolute() else root.as_posix()
+        else:
+            rel = path.relative_to(root).as_posix()
         kind = _kind(rel, path)
         real = path.resolve()
         if real not in chosen or _KIND_RANK[kind] > _KIND_RANK[chosen[real][2]]:

@@ -1,0 +1,9 @@
+# Hooks for pre-commit (https://pre-commit.com). pre-commit passes the staged files as arguments.
+- id: subtext
+  name: subtext (hidden instructions)
+  description: Find instructions that are hidden from people and readable by AI agents
+  entry: subtext scan --fail-on high
+  language: python
+  types: [text]
+  exclude: '(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$|\.min\.(js|css)$|\.map$'
+  require_serial: true
