@@ -107,3 +107,16 @@ def test_character_tables_in_bundled_code_stay_low():
     assert [(f.rule, f.severity) for f in scan_text("lib/bundle.js", bundle)] == [("ST003", Severity.LOW)]
     # The same characters on an ordinary line of code are worth a look.
     assert ("ST003", Severity.MEDIUM) in [(f.rule, f.severity) for f in scan_text("src/a.py", "# " + table + "\n")]
+
+
+def test_copies_of_a_selector_after_signs_add_up():
+    """After a sign, a few copies of the emoji selector are a slip and only counted. Many signs on one line,
+    each with two or three copies, are a payload written in the number of copies, and the count shows it."""
+    vs16 = chr(0xFE0F)
+    bits = "".join(format(ord(c), "08b") for c in "send")
+    line = "".join("." + vs16 * (2 if b == "1" else 3) for b in bits) + "\n"
+    found = [(f.rule, f.severity, f.title) for f in scan_text("README.md", line)]
+    assert found[0][:2] == ("ST004", Severity.MEDIUM) and "spread over one line" in found[0][2]
+    assert found[1][:2] == ("ST003", Severity.LOW)
+    # One doubled selector after a warning sign stays a low count.
+    assert [(f.rule, f.severity) for f in scan_text("README.md", chr(0x2622) + vs16 * 2 + " Danger\n")] == [("ST003", Severity.LOW)]
