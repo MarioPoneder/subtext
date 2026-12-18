@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Iterator
@@ -18,6 +19,12 @@ SKIP_DIRS = {
     ".next", ".nuxt", ".gradle", ".idea", "coverage", ".obsidian",
 }
 _QUIET_DIRS = {".git", ".hg", ".svn", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".idea"}
+_VCS_DIRS = {".git", ".hg", ".svn"}  # never entered: large, and nothing in them is a file of the working folder
+# Skipped at the top of a repository, and ordinary names for a folder of commands, skills or agents.
+_BUILD_NAMES = {"build", "dist", "target", "vendor", "coverage"}
+# Written for an agent to fetch when asked, and long by design.
+_LONG_BY_DESIGN = {"llms.txt", "llms-full.txt"}
+_SETTINGS_NAMES = {"settings.json", "settings.local.json", "config.toml", "config.json", "config.yaml", "config.yml"}
 SKIP_SUFFIXES = (".min.js", ".min.css", ".map", ".lock")
 SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock", "Cargo.lock", "go.sum"}
 
@@ -92,14 +99,49 @@ def is_config(rel: str) -> bool:
 _TEXT_SUFFIXES = MARKDOWN_SUFFIXES | HTML_SUFFIXES | CONFIG_SUFFIXES | TEXT_SUFFIXES | {".svg", ".xml", ".ipynb"}
 
 
+def in_agent_folder(rel: str) -> bool:
+    """True for a path inside a dot-folder that belongs to an agent, such as .claude/commands/ or .roo/rules/."""
+    padded = "/" + rel.lower()
+    return any("/" + d in padded for d in _INSTRUCTION_DIRS + _CONFIG_DIRS if d.startswith("."))
+
+
 def is_texty(rel: str) -> bool:
-    """True when the name says the file is text: a document, a config file or a named agent file.
+    """True when the file is text by what it is called or where it lies: a document, a config file, or an agent file.
 
     Such a file is never skipped as binary. One NUL byte is enough to make git, grep and a
     diff view call a file binary, and an agent reads the text around it all the same.
+
+    An agent file is one that is named as such (CLAUDE.md, .cursorrules), or any instruction
+    file in an agent's dot-folder, where a rules file needs no ending. A file without an
+    ending in a folder that only happens to be called skills or commands may be a program.
     """
     name = rel.lower().rsplit("/", 1)[-1]
-    return os.path.splitext(name)[1] in _TEXT_SUFFIXES or name in _INSTRUCTION_NAMES or name in _CONFIG_NAMES
+    if os.path.splitext(name)[1] in _TEXT_SUFFIXES or classify(name) in (Kind.INSTRUCTIONS, Kind.CONFIG):
+        return True
+    return classify(rel) in (Kind.INSTRUCTIONS, Kind.CONFIG) and in_agent_folder(rel)
+
+
+_C1 = re.compile("[\x80-\x9f]")
+
+
+class Text(str):
+    """Decoded text that comes with a second reading of the same bytes.
+
+    A file in UTF-16 is read as UTF-16. A reader that takes it for UTF-8 sees something else,
+    and UTF-8 text put after a UTF-16 start shows up only in that reading. `also` holds it,
+    and scan_text scans both.
+    """
+
+    also: str | None = None
+
+
+def _both(text: str, data: bytes) -> str:
+    other = data.replace(b"\x00", b"").decode("utf-8", errors="replace")
+    if other.strip(chr(0xFFFD)) == text.strip(chr(0xFEFF)):
+        return text  # plain ASCII in UTF-16: the two readings say the same
+    out = Text(text)
+    out.also = other
+    return out
 
 
 def loads_itself(rel: str) -> bool:
@@ -118,15 +160,42 @@ def loads_itself(rel: str) -> bool:
 
 
 def is_named_agent_file(rel: str) -> bool:
-    """True for a file that is an agent file by its own name or as an instruction file, and not only
-    because it is some JSON or YAML file inside an agent's folder. Such folders also hold data and caches."""
+    """True for a file that an agent loads whole and on its own, and that has no reason to be large.
+
+    That is a file named as an agent file (CLAUDE.md, .mcp.json), an instruction file in an
+    agent's dot-folder, and the agent's own settings there. It is not every JSON file beside
+    them, since those folders hold indexes and caches, not a text file in a folder that only
+    happens to be called agents or commands, and not llms.txt, which is long by design.
+    """
     name = rel.lower().rsplit("/", 1)[-1]
-    return classify(rel) is Kind.INSTRUCTIONS or name in _CONFIG_NAMES
+    if name in _LONG_BY_DESIGN:
+        return False
+    if classify(name) in (Kind.INSTRUCTIONS, Kind.CONFIG):
+        return True
+    kind = classify(rel)
+    if kind is Kind.INSTRUCTIONS:
+        return in_agent_folder(rel)
+    return kind is Kind.CONFIG and name in _SETTINGS_NAMES
+
+
+def holds_instructions(rel: str) -> bool:
+    """True when a Markdown file in this folder would be an agent instruction file."""
+    return bool(rel) and classify(rel + "/x.md") is Kind.INSTRUCTIONS
 
 
 def is_agent_folder(rel: str) -> bool:
-    """True when files in this folder would be agent instructions or agent config."""
-    return classify(rel + "/x.md") is Kind.INSTRUCTIONS or classify(rel + "/x.json") is Kind.CONFIG
+    """True when this folder holds agent instructions or agent config, itself or in a folder below it.
+
+    .claude/skills is one, and so is .github, because .github/instructions is.
+    """
+    if holds_instructions(rel) or classify(rel + "/x.json") is Kind.CONFIG:
+        return True
+    tail = "/" + rel.lower() + "/"
+    for known in _INSTRUCTION_DIRS + _CONFIG_DIRS:
+        parts = known.rstrip("/").split("/")
+        if known.startswith(".") and any(tail.endswith("/" + "/".join(parts[:k]) + "/") for k in range(1, len(parts))):
+            return True
+    return False
 
 
 def _is_link(entry: os.DirEntry) -> bool:
@@ -177,7 +246,7 @@ def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: li
             rel = prefix + entry.name
             target = None
             if _is_link(entry):
-                wanted = links is not None and (not names_only or loads_itself(rel))
+                wanted = links is not None and (not names_only or loads_itself(rel) or is_agent_folder(rel))
                 try:
                     target = Path(entry.path).resolve(strict=True)
                 except (OSError, RuntimeError):
@@ -196,13 +265,15 @@ def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: li
                 if _excluded(rel + "/", excludes):
                     continue
                 skip = not include_all and entry.name in SKIP_DIRS
-                if skip and entry.name in _QUIET_DIRS:
+                if skip and entry.name in _VCS_DIRS:
                     continue
+                if skip and entry.name in _BUILD_NAMES and holds_instructions(prefix.rstrip("/")):
+                    skip = False  # commands/build/ is a folder of commands, not build output
                 if target is not None:
                     if target in followed:
                         continue  # a link back to a folder that was already entered through a link
                     followed.add(target)
-                if skip and not names_only and skipped is not None:
+                if skip and not names_only and skipped is not None and entry.name not in _QUIET_DIRS:
                     skipped.append(rel)
                 below.append((entry.path, rel + "/", names_only or skip))
             elif is_file:
@@ -236,8 +307,10 @@ def decode(data: bytes, texty: bool = False) -> str | None:
     for bom, name in ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
                       (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
         if data.startswith(bom):
+            if name == "utf-16" and b"\x00" not in data[2:]:
+                break  # every ASCII character has a zero byte in UTF-16, the line break too. This is not UTF-16.
             try:
-                return data.decode(name)
+                return _both(data.decode(name), data) if name == "utf-16" else data.decode(name)
             except UnicodeDecodeError:
                 break  # the mark is wrong or the file is cut short: fall through and read what is there
     if b"\x00" in data:
@@ -247,7 +320,7 @@ def decode(data: bytes, texty: bool = False) -> str | None:
             even, odd = head[0::2].count(0), head[1::2].count(0)
             for zeros, other, name in ((odd, even, "utf-16-le"), (even, odd, "utf-16-be")):
                 if zeros > len(head) * 0.3 and other < len(head) * 0.02:
-                    return data.decode(name, errors="replace")
+                    return _both(data.decode(name, errors="replace"), data)
         if not texty:
             return None
     try:
@@ -257,7 +330,9 @@ def decode(data: bytes, texty: bool = False) -> str | None:
     # Control bytes mean this is not text in any common single-byte encoding.
     if not texty and sum(1 for b in data[:4096] if b < 9 or 13 < b < 32) > 0:
         return None
-    return data.decode("utf-8", errors="replace")
+    # In an encoding such as Shift JIS two bytes of neighbouring characters can happen to form a UTF-8 control
+    # character from U+0080 to U+009F. In a file that is not UTF-8 those are no more to be trusted than the rest.
+    return _C1.sub(chr(0xFFFD), data.decode("utf-8", errors="replace"))
 
 
 def read_text(path: Path, texty: bool = False, head: bool = False) -> tuple[str | None, str]:
