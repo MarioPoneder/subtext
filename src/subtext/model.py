@@ -122,7 +122,8 @@ class Report:
                 "too_large": self.skipped_large,
                 "unreadable": self.skipped_unreadable,
                 "folders": self.skipped_folders,
-                "files": [{"path": p, "reason": r, "note": n} for p, r, n in self.not_read],
+                # The note is a sentence for people, as in the text report, and may name a link's target.
+                "files": [{"path": p, "reason": r, "note": safe(n)} for p, r, n in self.not_read],
             },
             "incomplete": self.errors > 0,
             "counts": self.counts(),
