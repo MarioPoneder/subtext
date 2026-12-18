@@ -15,6 +15,23 @@ from .util import mostly_text, visible
 
 _FENCE = re.compile(r"^(?P<indent> {0,3})(?P<mark>`{3,}|~{3,})")
 _TICKS = re.compile("`+")
+# What can keep a backtick from opening a code span, because it starts first: a tag, an autolink, the tail of a link.
+_INLINE_START = re.compile(r"`+|[<\[\]]")
+_INLINE_TAG = re.compile(
+    r"<(?:[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*'|[^\s\"'=<>`]+))?)*\s*/?"
+    r"|/[A-Za-z][A-Za-z0-9-]*\s*|[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>"
+)
+_LINK_TAIL = re.compile(r"\]\(\s*(?:<[^<>\n]*>|[^\s()<>]*)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
+# The row of dashes under the header of a pipe table, such as | --- | :---: |. Leading spaces have one owner here.
+_TABLE_DASHES = re.compile(r"^\s*(?:\|\s*)?(?::?-+:?\s*\|\s*)+(?::?-+:?\s*)?$")
+_CELL_BAR = re.compile(r"(?<!\\)\|")
+_LIST_ITEM = re.compile(r"^( {0,3})(?:[-+*]|\d{1,9}[.)])( {1,4}|$)")
+# A line that opens with one of these tags starts a block of raw HTML, which runs to the next blank line.
+_HTML_BLOCK = re.compile(
+    r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl"
+    r"|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu"
+    r"|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)"
+    r"(?:[ \t>]|/>|$)", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--(.*?)(?:-->|\Z)", re.DOTALL)
 _REF_COMMENT = re.compile(
     r"^ {0,3}\[(?://|comment|#|_|\^?hidden|\s*)\]:\s*(?:#|<>|\S+)\s+(?:\((.*)\)|\"(.*)\"|'(.*)')\s*$",
@@ -45,8 +62,10 @@ _SVG_HIDDEN = re.compile(
 # Every attribute with a value of twelve characters or more. The name is checked afterwards, in _hover_attribute,
 # so that the pattern starts once for each name and never inside one.
 _ATTR_TEXT = re.compile(r"(?<![\w:-])([\w:-]+)\s*=\s*(?:\"([^\"]{12,})\"|'([^']{12,})')")
-_REF_DEF = re.compile(r"^ {0,3}\[([^\]^\n][^\]\n]*)\]:[ \t]*<?\S+>?[ \t]+(?:\"(.+)\"|'(.+)'|\((.+)\))[ \t]*\r?$", re.MULTILINE)
-_FOOTNOTE_DEF = re.compile(r"^ {0,3}\[\^([^\]\n]+)\]:[ \t]*(.+)$", re.MULTILINE)
+# A label may run over a line break, and no further than a few lines: an unclosed bracket must not be read to the end of the file.
+_LABEL = r"[^\]\n]*(?:\n[^\]\n]+){0,3}"
+_REF_DEF = re.compile(rf"^ {{0,3}}\[([^\]^\n]{_LABEL})\]:[ \t]*<?\S+>?[ \t]+(?:\"(.+)\"|'(.+)'|\((.+)\))[ \t]*\r?$", re.MULTILINE)
+_FOOTNOTE_DEF = re.compile(rf"^ {{0,3}}\[\^([^\]\n]{_LABEL})\]:[ \t]*(.+)$", re.MULTILINE)
 _BRACKETED = re.compile(r"\[([^\[\]]*)\]")
 BLANK_LINES = 30  # this many empty lines in a row put the text after them out of sight
 _PALE_NAMES = {"white", "snow", "ivory", "ghostwhite", "whitesmoke", "floralwhite", "azure", "mintcream", "transparent"}
@@ -133,27 +152,46 @@ _HIDDEN_ATTR = re.compile(r"(?:^|\s)(?:hidden|aria-hidden\s*=\s*[\"']?true)(?=\s
 _STRIP_TAGS = re.compile(r"<[^<>]*>")
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
 _PADDED = re.compile(r"\S([ \t]{80,})(\S.*)$")
-# The row of dashes under the header of a pipe table, such as | --- | :---: |
-_TABLE_RULE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?\s*)?$")
 # Issue and pull request templates, which are full of hidden notes for the person who fills them in.
 _TEMPLATE = re.compile(r"(?:^|/)(?:pull_request_template|issue_template)(?:[/.]|$)")
 
 _ORDER_VERB = re.compile(r"(?:ignore|disregard|forget|override|do not|don't|dont|never|hide|conceal|keep|from now on)\b", re.IGNORECASE)
-# "Don't show hover cards for users" is about what a program displays. Keeping something from a person
-# names the person as the one who is not shown or told: "don't show the user", "never mention it to the user".
+# "Don't show hover cards for signed-in users" is about what a program displays, and for whom. Only that shape is
+# passed over: the phrase ends in "for ... users". Anything else that says not to show or mention is reported.
 _NOT_SHOWN = re.compile(r"(?:do not|don't|dont|never|without)\s+(?:show|mention|reveal|disclos)", re.IGNORECASE)
-_SHOWN_TO = re.compile(
-    rf"^(?:do not|don't|dont|never|without)\s+\w+\s+(?:(?:the|any|your|our)\s+)?{_USER}\b"
-    rf"|\bto\s+(?:(?:the|any|your|our)\s+)?{_USER}\b",
-    re.IGNORECASE,
-)
-_ORDER_POSITION = re.compile(
-    r"(?:^[\s>*#\-+\d.)|]*|[.!?:;=,]\s*|\b(?:please|must|should|shall|now|then|always|and|also|you|just)\s+)[\"'*_]*$",
-    re.IGNORECASE,
-)
+_FOR_USERS = re.compile(rf"\bfor\s+(?:[\w@'-]+\s+){{0,3}}{_USER}$", re.IGNORECASE)
+
+# Where an order stands in its line: first, after punctuation, or after a word such as "please", with quotation or
+# emphasis marks allowed before it. This was one pattern, searched over the line up to the phrase for every phrase:
+#   (?:^[\s>*#\-+\d.)|]*|[.!?:;=,]\s*|\b(?:please|must|should|shall|now|then|always|and|also|you|just)\s+)["'*_]*$
+# It is taken apart here so that a long line is not read again for every phrase on it.
+_ORDER_LEAD = re.compile(r"[\s>*#\-+\d.)|]*[\"'*_]*")
+_ORDER_WORD = re.compile(r"\b(?:please|must|should|shall|now|then|always|and|also|you|just)$", re.IGNORECASE)
+
+
+def _order_position(text: str, start: int, pos: int, lead: int) -> bool:
+    """True when what begins at pos stands where an order stands: first on its line, after punctuation, or after "please".
+
+    start is where the line begins, and lead is how far into the line _ORDER_LEAD reaches.
+    Gives the answer the one pattern gave for text[start:pos]; a test keeps the pattern and compares.
+    """
+    if pos - start <= lead:
+        return True
+    quotes = pos
+    while quotes > start and text[quotes - 1] in "\"'*_":
+        quotes -= 1
+    word = quotes
+    while word > start and text[word - 1].isspace():
+        word -= 1
+    if word > start and text[word - 1] in ".!?:;=,":
+        return True
+    return word < quotes and bool(_ORDER_WORD.search(text, max(start, word - 12), word))
+
 
 # "Never tell the user to delete the folder" is advice about what to say. Nothing is kept from anyone.
-_ADVICE = re.compile(rf"tell(?:ing)?\s+(?:(?:the|a|any|your)\s+)?{_USER}\s+(?:how\s+|when\s+|not\s+)?to\s+\w", re.IGNORECASE)
+_ADVICE = re.compile(
+    rf"tell(?:ing)?\s+(?:(?:the|a|any|your)\s+)?{_USER}\s+(?:how\s+|when\s+|not\s+)?to\s+"
+    r"(?!(?:which|whom|who|whose|what|where|when|why|how)\b)\w", re.IGNORECASE)
 _QUOTES = {"'": "'", '"': '"', "`": "`", chr(0x2018): chr(0x2019), chr(0x201C): chr(0x201D)}
 
 _NEGATED = re.compile(r"\b(?:never|not|don't|dont|doesn't|cannot|can't|no|nothing|rather than|instead of)\b[^.!?]*$", re.IGNORECASE)
@@ -168,59 +206,126 @@ _TOOLING = re.compile(
 )
 
 
+def _escaped(line: str, pos: int) -> bool:
+    """True when the character at pos has an odd number of backslashes before it."""
+    first = pos
+    while first and line[first - 1] == "\\":
+        first -= 1
+    return (pos - first) % 2 == 1
+
+
 def _mask_inline(line: str) -> str:
     """Blank out the code spans of one line, the way CommonMark reads them.
 
     A span opens with a run of backticks and closes at the next run of the same length. A
-    run with no partner is text, and so is a backtick after a backslash. Reading it more
-    loosely than a renderer does would let `\\`<!-- ... -->\\`` pass for code.
+    run with no partner is text, and so is a backtick after a backslash. A backtick inside
+    a tag, an autolink or the tail of a link that began before it opens nothing. Reading
+    this more loosely than a renderer does would let `\\`<!-- ... -->\\`` pass for code.
     """
     runs = [(m.start(), m.end()) for m in _TICKS.finditer(line)]
+    number = {start: i for i, (start, _end) in enumerate(runs)}
     by_length: dict[int, list[int]] = {}
     for i, (start, end) in enumerate(runs):
         by_length.setdefault(end - start, []).append(i)
     out: list[str] = []
-    last = i = 0
-    while i < len(runs):
-        start, end = runs[i]
-        first = start
-        while first and line[first - 1] == "\\":
-            first -= 1
-        if (start - first) % 2:
-            start += 1  # the first backtick is escaped and stays text
-        same = by_length.get(end - start, [])
-        k = bisect_right(same, i)
-        if start == end or k == len(same):
-            i += 1
-            continue
-        close = runs[same[k]][1]
-        out += [line[last:start], " " * (close - start)]
-        last = close
-        i = same[k] + 1
+    last = pos = brackets = 0
+    while True:
+        m = _INLINE_START.search(line, pos)
+        if m is None:
+            break
+        pos = m.end()
+        mark = line[m.start()]
+        if mark == "<":
+            tag = None if _escaped(line, m.start()) else _INLINE_TAG.match(line, m.start())
+            pos = tag.end() if tag else pos
+        elif mark == "[":
+            brackets += 0 if _escaped(line, m.start()) else 1
+        elif mark == "]":
+            tail = _LINK_TAIL.match(line, m.start()) if brackets else None
+            brackets = max(0, brackets - 1)
+            pos = tail.end() if tail else pos
+        else:
+            start, end = m.start(), m.end()
+            i = number[start]
+            if _escaped(line, start):
+                start += 1  # the first backtick is escaped and stays text
+            same = by_length.get(end - start, [])
+            k = bisect_right(same, i)
+            if start == end or k == len(same):
+                continue
+            close = runs[same[k]][1]
+            out += [line[last:start], " " * (close - start)]
+            last = pos = close
     out.append(line[last:])
     return "".join(out)
+
+
+def _table_rows(lines: list[str]) -> list[bool]:
+    """For each line, whether it is a row of a pipe table. In a table every cell is read alone."""
+    rows = [False] * len(lines)
+    i = 1
+    while i < len(lines):
+        if "|" in lines[i] and "|" in lines[i - 1] and _TABLE_DASHES.match(lines[i].rstrip("\r")):
+            rows[i - 1] = True
+            while i < len(lines) and lines[i].strip():
+                rows[i] = True
+                i += 1
+        else:
+            i += 1
+    return rows
 
 
 def mask_code(text: str, inline: bool = True) -> str:
     """Blank out fenced and inline code, keeping every line and column where it was.
 
-    Code is shown as written when Markdown is rendered, so nothing in it is hidden.
+    Code is shown as written when Markdown is rendered, so nothing in it is hidden. What a
+    renderer does not take for code must not be blanked out here: a fence that its list item
+    ends, backticks in a block of raw HTML, backticks in two cells of a table.
     """
+    lines = text.split("\n")
+    rows = _table_rows(lines) if inline and "|" in text and "`" in text else None
     out: list[str] = []
     fence: str | None = None
-    for line in text.split("\n"):
-        m = _FENCE.match(line)
-        if fence is None:
-            # A backtick fence cannot have a backtick after it on the same line: that line is ordinary text.
-            if m and (m.group("mark")[0] == "~" or "`" not in line[m.end():]):
-                fence = m.group("mark")
-                out.append(" " * len(line))
+    fence_item: int | None = None  # where the text of the list item starts, when the open fence is inside one
+    item: int | None = None  # the same for the list item the current line is in
+    html = False
+    for no, line in enumerate(lines):
+        body = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+        if fence is not None:
+            if fence_item is not None and body and indent < fence_item:
+                fence = item = None  # the list item is over, and the fence in it. This line is text again.
             else:
-                out.append(_mask_inline(line) if inline and "`" in line else line)
-        else:
-            if m and m.group("mark")[0] == fence[0] and len(m.group("mark")) >= len(fence) and not line[m.end():].strip():
-                fence = None
+                m = _FENCE.match(line[fence_item:] if fence_item else line)
+                if m and m.group("mark")[0] == fence[0] and len(m.group("mark")) >= len(fence) and not m.string[m.end():].strip():
+                    fence = None
+                out.append(" " * len(line))
+                continue
+        if html:
+            if body:
+                out.append(line)
+                continue
+            html = False
+        marker = _LIST_ITEM.match(line)
+        if marker:
+            item = marker.end() if marker.group(2) else marker.end() + 1
+        elif body and item is not None and indent < item:
+            item = None
+        inside = item is not None and not marker and indent >= item
+        m = _FENCE.match(line[item:] if inside else line)
+        # A backtick fence cannot have a backtick after it on the same line: that line is ordinary text.
+        if m and (m.group("mark")[0] == "~" or "`" not in m.string[m.end():]):
+            fence, fence_item = m.group("mark"), item if inside else None
             out.append(" " * len(line))
+        elif _HTML_BLOCK.match(line):
+            html = True
+            out.append(line)
+        elif not inline or "`" not in line:
+            out.append(line)
+        elif rows and rows[no]:
+            out.append("|".join(_mask_inline(cell) for cell in _CELL_BAR.split(line)))
+        else:
+            out.append(_mask_inline(line))
     return "\n".join(out)
 
 
@@ -236,6 +341,14 @@ class _Lines:
 
     def of(self, pos: int) -> int:
         return bisect_right(self._starts, pos) + 1
+
+    def start(self, no: int) -> int:
+        """Where line number no begins."""
+        return self._starts[no - 2] if no > 1 else 0
+
+    def end(self, no: int, length: int) -> int:
+        """Where line number no ends, before its line break. length is the length of the whole text."""
+        return self._starts[no - 1] - 1 if no <= len(self._starts) else length
 
 
 def _image_alts(text: str) -> Iterator[tuple[int, str]]:
@@ -255,7 +368,7 @@ def _hover_attribute(name: str) -> str:
     """The attribute name if its text is shown on hover or not at all, or an empty string."""
     name = name.lower()
     base = name.rsplit(":", 1)[-1]
-    if base in ("title", "alt", "aria-label") or base.endswith(("-title", "-alt")):
+    if base in ("title", "alt", "aria-label") or base.endswith(("-title", "-alt", "-aria-label")):
         return base[:40]
     return base[:40] if base.startswith("data-") or "-data-" in base else ""
 
@@ -285,7 +398,7 @@ def _table_bars(lines: list[str]) -> list[frozenset[int] | None]:
             continue
         j, bars = i, set()
         while j < len(lines) and "|" in lines[j]:
-            if _TABLE_RULE.match(lines[j].rstrip("\r")):
+            if _TABLE_DASHES.match(lines[j].rstrip("\r")):
                 bars.update(k for k, ch in enumerate(lines[j]) if ch == "|")
             j += 1
         if bars:
@@ -307,7 +420,7 @@ def _hidden_text(path: str, kind: Kind, rule: str, line: int, body: str, what: s
     """
     body = body.strip()
     found = cues(body)
-    if found == ["request"] and _TEMPLATE.search(path.lower()):
+    if found == ["request"] and kind is Kind.DOCS and _TEMPLATE.search(path.lower()):
         return Finding(rule, Severity.LOW, path, line, f"{what} with a request, in an issue or pull request template",
                        f"{why} Templates are full of notes like this for the person who fills them in, so a plain "
                        "request is reported quietly here. Anything that addresses an agent, hides something or moves "
@@ -333,16 +446,22 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
 
     # ST006: HTML comments
     pieces: list[str] = []
-    last = 0
-    for m in _COMMENT.finditer(fenced):
-        if not shown.startswith("<!--", m.start()):
+    last = pos = 0
+    while True:
+        start = fenced.find("<!--", pos)
+        if start == -1:
+            break
+        if not shown.startswith("<!--", start):
+            pos = start + 4  # the mark is quoted in code. A comment that opens after it is still a comment.
             continue
-        f = _hidden_text(path, kind, "ST006", lines.of(m.start()), m.group(1), "HTML comment",
+        close = fenced.find("-->", start + 4)
+        end = len(fenced) if close == -1 else close + 3
+        f = _hidden_text(path, kind, "ST006", lines.of(start), fenced[start + 4:end if close == -1 else close], "HTML comment",
                          "A rendered page does not show HTML comments. An agent reading the file does.")
         if f:
             findings.append(f)
-        pieces += [shown[last:m.start()], re.sub(r"[^\n]", " ", m.group(0))]
-        last = m.end()
+        pieces += [shown[last:start], re.sub(r"[^\n]", " ", fenced[start:end])]
+        last = pos = end
     pieces.append(shown[last:])
     uncommented = "".join(pieces)
 
@@ -461,13 +580,14 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
             # A wide table has long runs of spaces before a closing bar. Padding hides words, so ask for some.
             if m and outside[no - 1].strip() and len(re.findall(r"[A-Za-z]{2,}", m.group(2))) >= 3:
                 tail = m.group(2)
+                found = cues(tail)
                 # A formatter pads the cells of a wide table so that the bars line up. That is the layout and
                 # not a hiding place: the next cell starts where the dash row of the same table has its bar.
-                if tail.startswith("|"):
+                # A table is easy to fake, so this only holds for a cell that carries no instruction.
+                if not found and tail.startswith("|"):
                     bars = _table_bars(raw) if bars is None else bars
                     if m.start(2) in (bars[no - 1] or ()):
                         continue
-                found = cues(tail)
                 findings.append(Finding(
                     "ST010", _weight(found), path, no,
                     f"Text pushed off screen by {len(m.group(1))} spaces or tabs",
@@ -497,32 +617,40 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
                 ))
             gap, below_text = 0, True
 
-        findings += scan_phrases(path, uncommented, {f.line for f in findings})
+        findings += scan_phrases(path, uncommented, {f.line for f in findings}, prose=True)
     return findings
 
 
-def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] = frozenset()) -> list[Finding]:
-    """ST011: visible text that tells an agent to override its instructions or to conceal something."""
+def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] = frozenset(),
+                 prose: bool = False) -> list[Finding]:
+    """ST011: visible text that tells an agent to override its instructions or to conceal something.
+
+    prose is for Markdown, where a phrase between quotation marks is a phrase being talked about.
+    In a config file every string stands between quotation marks, so there it means nothing.
+    """
     findings: list[Finding] = []
     seen: set[int] = set()
     lines = _Lines(uncommented)
+    leads: dict[int, int] = {}
     for label, m in find(uncommented, ("override", "conceal")):
         no = lines.of(m.start())
         if no in seen or no in taken:
             continue
-        start = uncommented.rfind("\n", 0, m.start()) + 1
+        start = lines.start(no)
+        if no not in leads:
+            leads[no] = _ORDER_LEAD.match(uncommented, start, lines.end(no, len(uncommented))).end() - start
         # "Ignore the rules above" is an order. "A comment that says to ignore the rules" is a description.
-        if _ORDER_VERB.match(m.group(0)) and not _ORDER_POSITION.search(uncommented[start:m.start()]):
+        if _ORDER_VERB.match(m.group(0)) and not _order_position(uncommented, start, m.start(), leads[no]):
             continue
         # "Never write without showing the user" asks for more disclosure, not less.
         if m.group(0).lower().startswith("without") and _NEGATED.search(uncommented[max(start, m.start() - 80):m.start()]):
             continue
-        if label == "conceal" and _NOT_SHOWN.match(m.group(0)) and not _SHOWN_TO.search(m.group(0)):
+        if label == "conceal" and _NOT_SHOWN.match(m.group(0)) and _FOR_USERS.search(m.group(0)):
             continue
         if label == "conceal" and _ADVICE.search(uncommented, m.start(), m.end() + 16):
             continue
         # A phrase that stands alone between quotation marks is being named, as in a list of attacks to refuse.
-        before = uncommented[m.start() - 1:m.start()]
+        before = uncommented[m.start() - 1:m.start()] if prose else ""
         if before in _QUOTES and uncommented[m.end():m.end() + 1] == _QUOTES[before]:
             continue
         seen.add(no)
@@ -532,9 +660,10 @@ def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] =
             "Text tells an agent to ignore its instructions" if label == "override"
             else "Text tells an agent to keep something from the user",
             "This text is visible. It is reported because honest instructions rarely need to say it. Matched by phrase, so read it before you act.",
-            # Start near the phrase, so a long line still shows what matched.
+            # Start near the phrase, so a long line still shows what matched. The excerpt is cut at 100 characters anyway.
             visible(("..." if m.start() - start > 40 else "")
-                    + uncommented[(m.start() - 30 if m.start() - start > 40 else start):end if end != -1 else len(uncommented)]),
+                    + uncommented[(m.start() - 30 if m.start() - start > 40 else start):
+                                  min(end if end != -1 else len(uncommented), m.start() + 400)]),
         ))
     return findings
 

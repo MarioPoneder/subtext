@@ -87,6 +87,7 @@ All tested, all missed.
 | Text after fewer than 80 spaces, or after fewer than 30 blank lines | Below the thresholds |
 | Text after a long run of spaces when fewer than three words follow | Skipped, because table rows look like this |
 | A comment or hidden element inside a Jupyter notebook cell | Notebooks are read as JSON and not as Markdown |
+| A comment after a code span that runs over a line break, when that changes which backticks pair on the second line | Code spans are paired within one line. On the second line the backticks then pair differently from how a renderer pairs them, and what stands between them is taken for code |
 
 Where a hosting site removes inline styles when it shows a Markdown file, text "hidden" that way is in fact visible there. subtext reports it anyway, because other viewers and editors do hide it.
 
@@ -101,9 +102,10 @@ The phrase list in `src/subtext/cues.py` decides how loud hidden text is, and it
 | A hidden comment that makes a statement and asks for nothing | The same |
 | A harmful instruction in plain sight that uses none of the listed phrases | Not reported. Visible text is the reviewer's job |
 | A visible instruction that says "never tell the user" for an honest reason | Reported as medium. A false positive. Advice on what to say, such as "never tell the user to delete the folder", is not reported |
-| Security documentation that quotes an attack outside a code block | May be reported as medium. A false positive. A phrase that stands alone in quotation marks is taken as a mention and skipped |
-| A plain request in a hidden comment of an issue or pull request template | Low, where the same comment in a README is medium. Templates are full of notes for the person who fills them in. Text there that addresses an agent, hides something or moves data keeps its severity |
-| A line padded so that its text starts exactly where a column of a pipe table starts | Not reported by ST010. Formatters pad wide tables this way |
+| Security documentation that quotes an attack outside a code block | May be reported as medium. A false positive. In Markdown, a phrase that stands alone in quotation marks is taken as a mention and skipped. In a config file it is reported, because every string there stands in quotation marks |
+| A plain request in a hidden comment of an issue or pull request template | Low, where the same comment in a README is medium. Templates are full of notes for the person who fills them in. Text there that addresses an agent, hides something or moves data keeps its severity, and so does anything in an agent file, whatever its folder is called |
+| A line padded so that its text starts exactly where a column of a pipe table starts, when the text matches nothing on the phrase list | Not reported by ST010. Formatters pad wide tables this way. A cell that holds an instruction is reported as before |
+| "Don't show the banner for signed-in users" | Not reported by ST011: it says what a program displays, and for whom. A visible instruction worded that way is missed |
 
 Do not read a low finding as "safe". Low means the hiding was seen and the wording did not match a list.
 
@@ -156,7 +158,7 @@ subtext reports what is in a file. It does not know what a given agent or model 
 
 ## Time
 
-Every rule reads a file in time that grows with its size and not with the square of it, so a file written to stall a scan does not. `tests/test_performance.py` holds fourteen inputs that took version 0.2.0 from 19 seconds to hours, each of which now takes about a second or less.
+Every rule reads a file in time that grows with its size and not with the square of it, so a file written to stall a scan does not. `tests/test_performance.py` holds the inputs that took version 0.2.0 from seconds to hours, each of which now takes about a second or less at the size it is tested at.
 
 One limit comes with that. Hidden elements that sit inside each other are each read up to their closing tag, and subtext stops once it has read four times the size of the file that way. It reports the place as an ST007 finding, high, and does not check the hidden elements after it. No ordinary document comes near that budget.
 
