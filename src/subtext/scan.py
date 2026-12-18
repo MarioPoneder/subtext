@@ -8,7 +8,7 @@ from pathlib import Path
 from . import __version__
 from .extra_chars import ExtraScan, scan_trailing
 from .files import (MAX_BYTES, USER_PATHS, _excluded, classify, is_agent_folder, is_config, is_html, is_markdown,
-                    is_texty, read_text, skipped_by_default, walk)
+                    is_named_agent_file, is_texty, read_text, skipped_by_default, walk)
 from .markup_rules import mask_code, scan_base64, scan_markup, scan_phrases
 from .model import FileResult, Finding, Kind, Report, Severity
 from .unicode_rules import UnicodeScan
@@ -196,6 +196,8 @@ def run(
         if reason == "binary":
             report.skipped_binary += 1
             continue
+        if reason == "gone":
+            continue
         if reason.startswith("unreadable"):
             report.skipped_unreadable += 1
             report.errors += 1
@@ -210,7 +212,8 @@ def run(
         if reason == "large":
             report.skipped_large += 1
             report.not_read.append((shown, "large", "start read" if text is not None else ""))
-            if agent and "ST015" not in ignore:
+            # Not for every JSON file in an agent's folder: plugin indexes and caches there run to megabytes.
+            if (kind is Kind.INSTRUCTIONS or is_named_agent_file(rel)) and "ST015" not in ignore:
                 findings.append(_unread(
                     shown, f"Only the first {MAX_BYTES // 1_000_000} MB of an agent file was read",
                     "An agent loads this file on its own. Padding a file past the size limit is the cheapest way to "
