@@ -73,12 +73,33 @@ def _code(s: str) -> str:
     return f"{fence}{pad}{s}{pad}{fence}"
 
 
-_MARKUP = re.compile(r"([\\`*_\[\]<>|&~])")
+_WORD = re.compile(r"[A-Za-z0-9'(),;-]*[A-Za-z0-9'()][.,:;!?]*")
+_OPENS_BLOCK = re.compile(r"[-\d]")
 
 
 def _plain(s: str) -> str:
-    """Text for a Markdown line outside a code span, with the characters that start markup escaped."""
-    return _MARKUP.sub(r"\\\1", safe(s))
+    """Prose for a Markdown line. Every word that is not a plain word goes into a code span.
+
+    Titles and details are sentences with pieces of the scanned file in them: a style value, an
+    attribute name, the target of a link. Escaping markup characters does not stop a renderer
+    from turning a bare address into a link, so such a piece is shown as code and nothing in it
+    is rendered. A sentence of ordinary words comes out as it went in.
+    """
+    words = safe(s).split(" ")
+    out: list[str] = []
+    odd: list[str] = []
+    for i, word in enumerate(words + [""]):
+        plain = bool(_WORD.fullmatch(word)) and not (i == 0 and _OPENS_BLOCK.match(word))
+        if (plain or i == len(words)) and odd:
+            out.append(_code(" ".join(odd)))
+            odd = []
+        if i == len(words):
+            break
+        if plain or not word:
+            out.append(word)
+        else:
+            odd.append(word)
+    return " ".join(out)
 
 
 def render_markdown(report: Report) -> str:
