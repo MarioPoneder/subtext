@@ -23,7 +23,7 @@ subtext reads a repository and reports the text a person is not shown.
 
 - **One screen by default.** Each file, its worst findings, and the hidden text decoded. `--verbose` gives the full report with fixes.
 - **Read only.** It runs nothing, changes no file and makes no network request.
-- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`. In the Markdown report, text from a file sits in a code span, so none of it is rendered as a link, an image or HTML.
+- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`. In the Markdown report, text from a file sits in a code span, so none of it is rendered as a link, an image or HTML. That goes for the pieces of a file that end up in the title of a finding too.
 - **Nothing to install around it.** Python 3.11 or later, standard library only.
 
 ## Quick start

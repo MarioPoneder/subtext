@@ -15,6 +15,7 @@ from .report import render_markdown, render_text
 from .reveal import reveal
 from .rules import RULES
 from .scan import run, scan_text
+from .util import safe
 
 
 def _open_streams() -> None:
@@ -100,14 +101,14 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 text = _text(Path(args.file).read_bytes())
             except OSError as exc:
-                parser.error(f"cannot read {args.file}: {exc.strerror or type(exc).__name__}")
+                parser.error(f"cannot read {safe(args.file)}: {exc.strerror or type(exc).__name__}")
         sys.stdout.write(reveal(text))
         return 0
 
     ignore = {r.upper() for r in args.ignore}
     unknown = ignore - set(RULES)
     if unknown:
-        parser.error(f"unknown rule: {', '.join(sorted(unknown))}")
+        parser.error(f"unknown rule: {safe(', '.join(sorted(unknown)))}")
 
     if args.paths == ["-"]:
         name = args.as_name or "stdin.md"
@@ -119,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         roots = [Path(p) for p in args.paths]
         missing = [str(p) for p in roots if not p.exists()]
         if missing:
-            parser.error(f"no such file or folder: {', '.join(missing)}")
+            parser.error(f"no such file or folder: {safe(', '.join(missing))}")
         report = run(roots, excludes=args.exclude, ignore=ignore, include_all=args.all, user=args.user, home=args.home)
 
     if args.format == "json":
@@ -131,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         # Always UTF-8 with LF, whatever the platform, so a report is the same file everywhere.
         args.output.write_text(text, encoding="utf-8", errors="backslashreplace", newline="\n")
-        print(f"Wrote {args.output} ({len(report.findings)} findings)", file=sys.stderr)
+        print(f"Wrote {safe(str(args.output))} ({len(report.findings)} findings)", file=sys.stderr)
     else:
         sys.stdout.write(text)
 

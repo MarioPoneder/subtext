@@ -88,9 +88,9 @@ def test_markdown_report_renders_nothing_from_a_file():
     assert "# Injected heading" not in headings
     # The file name sits in a code span whose fence is longer than any run of backticks in the name.
     assert any(line.startswith("## ``docs/evil<U+001B>") and line.endswith("|.md``") for line in headings)
-    # Markup that a rule copied into a title is escaped, so it is shown and not followed.
-    assert "![x](https://example.invalid" not in md and "[y](https://example.invalid" not in md
-    assert "[x]" not in md.replace("\\[x\\]", "")  # wherever the bracket is copied, it is escaped
+    # Markup that a rule copied into a title is inside a code span, so it is shown and not followed.
+    shown = "\n".join(re.sub(r"(`+).*?\1", "", line) for line in md.split("\n") if line.startswith("### "))
+    assert "https://" not in shown and "[" not in shown and "!" not in shown and "<" not in shown
     for line in md.split("\n"):
         if line.startswith("Hidden text, shown here"):
             assert line.count("`") == 2 and line.endswith("`")
@@ -225,3 +225,77 @@ def test_standard_input_is_decoded_like_a_file(monkeypatch, capsys):
     assert main(["scan", "-", "--as", "CLAUDE.md"]) == 0
     out = capsys.readouterr().out
     assert "CLAUDE.md  (agent instructions)" in out and "CRITICAL" in out
+
+
+# --- Found in review ---
+
+import re
+
+MARKUP = ['[y](https://example.invalid/a)', '![x](https://example.invalid/p.png)', "<b>bold</b>", "<img src=x onerror=alert(1)>",
+          "https://evil.example/x", "www.evil.example", "*stars*", "_under_", "~~gone~~", "&amp;", "&#x202e;", "mail@evil.example",
+          "a|b", "# heading", "`tick`"]
+
+
+def outside_code(md):
+    """The Markdown report with its code spans taken out: what is left is what a renderer may act on."""
+    return "\n".join(re.sub(r"(`+).*?\1", "", line) for line in md.split("\n"))
+
+
+def direct_report(**parts):
+    """A report with one finding whose title, detail or excerpt is exactly what is given, as any rule might build it."""
+    finding = Finding("ST007", Severity.MEDIUM, "README.md", 3, parts.get("title", "A plain title"),
+                      parts.get("detail", "A plain detail."), parts.get("excerpt", "plain"))
+    report = Report(version="0", root="repo", files_read=1)
+    report.files.append(FileResult("README.md", Kind.DOCS, [finding]))
+    return report
+
+
+@pytest.mark.parametrize("field", ["title", "detail"])
+@pytest.mark.parametrize("markup", MARKUP)
+def test_markup_in_a_title_or_a_detail_is_shown_and_not_rendered(field, markup):
+    """Whatever a rule copies into a title or a detail ends up inside a code span in the Markdown report.
+    That covers what backslash escapes do not: a bare address, which GitHub turns into a link."""
+    md = render_markdown(direct_report(**{field: f"Text hidden with color:rgba({markup},0) and more"}))
+    (line,) = [line for line in md.split("\n") if "and more" in line]
+    rest = outside_code(line).replace("### MEDIUM ST007 line 3:", "")
+    for active in ("http", "www.", "evil", "example", "[", "]", "<", ">", "*", "_", "~", "&", "|", "@", "#", "`"):
+        assert active not in rest, (active, line)
+    assert rest.split()[:3] == ["Text", "hidden", "with"] and rest.split()[-2:] == ["and", "more"]
+    assert markup.replace("`", "") in line.replace("`", "")  # shown, in full
+
+
+def test_plain_titles_and_details_read_as_before():
+    md = render_markdown(direct_report(
+        title="Bidirectional control characters change the order text is shown in (LRI, PDI, RLO)",
+        detail="A person sees the reordered text. A model reads the characters in file order; that is all, isn't it?"))
+    assert "### MEDIUM ST007 line 3: Bidirectional control characters change the order text is shown in (LRI, PDI, RLO)\n" in md
+    assert "\nA person sees the reordered text. A model reads the characters in file order; that is all, isn't it?\n" in md
+    md = render_markdown(direct_report(title="Text hidden with display:none carries an instruction for an agent",
+                                       detail="1 x zero width space. Lines: 4."))
+    assert "Text hidden with `display:none` carries an instruction for an agent" in md
+    assert "\n`1` x zero width space. Lines: 4.\n" in md  # a line that opens with "1." would be a list
+
+
+def test_a_finding_makes_its_detail_safe_too():
+    f = Finding("ST001", Severity.HIGH, "a.md", 1, "Title", f"detail {ESC}[2J{RLO}{ZWSP}{chr(0x2800)}\nnext", "excerpt")
+    assert f.detail == "detail <U+001B>[2J<U+202E><U+200B><U+2800><U+000A>next"
+    assert Finding("ST001", Severity.HIGH, "a.md", 1, "Title", "", f"x{ESC}[2J{RLO}").excerpt == "x<U+001B>[2J<U+202E>"
+    assert_clean(render_markdown(direct_report(detail=f"detail {ESC}[2J{RLO}\nnext")))
+
+
+def test_error_messages_do_not_print_names_raw(tmp_path, capsys):
+    hostile = f"missing{ESC}[2J{RLO}.md"
+    for args in (["scan", str(tmp_path / hostile)], ["reveal", str(tmp_path / hostile)], ["scan", ".", "--ignore", f"ST9{ESC}[2J"]):
+        with pytest.raises(SystemExit) as stop:
+            main(args)
+        assert stop.value.code == 2
+        err = capsys.readouterr().err
+        assert_clean(err.replace("\n", " "))
+        assert "<U+001B>[2J" in err
+    (tmp_path / "README.md").write_text("# Fine\n", encoding="utf-8")
+    assert main(["scan", str(tmp_path), "--exclude", "out*", "-o", str(tmp_path / f"out{chr(0x200B)}.md")]) == 0
+    assert_clean(capsys.readouterr().err.replace("\n", " "))
+
+
+def test_the_null_notehead_is_spelled_out():
+    assert safe("a" + chr(0x1D159) + "b") == "a<U+1D159>b" and visible("a" + chr(0x1D159) + "b") == "a<U+1D159>b"
