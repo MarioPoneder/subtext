@@ -19,7 +19,7 @@ RULES: dict[str, tuple[str, str]] = {
     ),
     "ST005": (
         "Terminal control characters and escape sequences, which can hide or overwrite text when the file is printed in a terminal. "
-        "Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary",
+        "Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary, and binary content under a text name",
         "Delete them. Text files do not need them.",
     ),
     "ST006": (

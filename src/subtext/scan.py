@@ -16,6 +16,15 @@ from .util import plural
 _AGENT_DIRS = ("/.claude/", "/.codex/", "/.cursor/", "/.gemini/", "/.github/", "/.windsurf/", "/.roo/", "/.kiro/",
                "/.clinerules/", "/.agents/", "/.claude-plugin/", "/.codex-plugin/")
 _AUTOLOADED = "An agent loads this file on its own, so the severity is raised one step."
+_AS_UTF8 = "Found when the file is read as UTF-8, which is how a reader sees it that does not take it for UTF-16."
+# From a second reading of the same bytes only findings that show text are taken. Read the wrong way, a file is
+# noise, and noise has stray control characters and odd letters in it.
+_TEXT_RULES = {"ST001", "ST006", "ST007", "ST008", "ST009", "ST010", "ST011"}
+BINARY_SHARE = 0.05  # this share of NUL and control characters, and the file is not text whatever its name says
+# How common binary formats begin, as they look once the bytes are read as UTF-8: gzip, PNG, zip, PDF, ELF, GIF,
+# SQLite, a binary property list, WebAssembly.
+_MAGIC = ("\x1f" + chr(0xFFFD) + "\x08", chr(0xFFFD) + "PNG\r\n", "PK\x03\x04", "%PDF-", "\x7fELF", "GIF8",
+          "SQLite format 3\x00", "bplist0", "\x00asm")
 
 
 def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
@@ -26,13 +35,21 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
     config = is_config(rel)
 
     code = kind is Kind.OTHER and not config and not rel.lower().endswith((".txt", ".log", ".csv", ".svg", ".xml"))
+    also = getattr(text, "also", None)
+    # A picture or an archive under a text name is full of NUL and control characters. It is reported once, as
+    # what it is. The escape character is left out of the count: a log with colours in it is text.
+    sample = text[:8192]
+    odd = sum(1 for ch in sample if (ch < " " and ch not in "\t\n\r\f\v\x1b") or ch == "\x7f") if not sample.isprintable() else 0
+    damaged = odd + sample.count(chr(0xFFFD))  # bytes that were not UTF-8 count too, once there are control characters
+    binary = not code and (odd > len(sample) * BINARY_SHARE or (odd >= 3 and damaged > len(sample) * 2 * BINARY_SHARE)
+                           or sample.startswith(_MAGIC))
     # NUL bytes come out first. An agent reads the text around them, so the rules must see it joined up.
     nul = text.count("\x00")
     nul_line = text.count("\n", 0, text.index("\x00")) + 1 if nul else 0
     if nul:
         text = text.replace("\x00", "")
     uni = UnicodeScan(rel, escapes=config or kind is Kind.CONFIG, entities=markdown or html,
-                      controls=not code, code=code)
+                      controls=not code and not binary, code=code)
     masked = mask_code(text).split("\n") if markdown and "&" in text else None
     for no, line in enumerate(text.split("\n"), 1):
         if line.endswith("\r"):
@@ -40,7 +57,14 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
         if not line.isascii() or "\\" in line or "&" in line or not line.isprintable():
             uni.line(no, line, masked[no - 1] if masked and not config else None)
     findings = uni.finish()
-    if nul and not code:
+    if binary:
+        findings.append(Finding(
+            "ST005", Severity.MEDIUM, rel, 1, "Binary content in a file with a text name",
+            f"About {round(100 * damaged / len(sample))} in 100 of its first characters are NUL bytes, control characters or "
+            "bytes that are not UTF-8, so this is a picture, an archive or other data, or text in an encoding subtext "
+            "does not know. subtext looked through it for hidden text all the same.",
+        ))
+    elif nul and not code:
         findings.append(Finding(
             "ST005", Severity.HIGH, rel, nul_line, f"{plural(nul, 'NUL byte')} in a text file",
             "One NUL byte makes git, grep and most diff views treat the whole file as binary and show none of it. "
@@ -72,6 +96,18 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
             if f.severity is not Severity.CRITICAL:
                 f.severity = f.severity.raised()
                 f.detail = (f.detail + " " + _AUTOLOADED).strip()
+    if binary:
+        # Noise has stray invisible characters, direction marks and look-alike letters in it, here and there. Those
+        # say nothing about such a file and are left out. A run, a payload or hidden markup is still reported.
+        findings = [f for f in findings
+                    if f.rule not in ("ST002", "ST014") and not (f.rule == "ST003" and f.severity is Severity.LOW)]
+    if also:
+        mine = {(f.rule, f.line, f.title, f.excerpt) for f in findings}
+        for f in scan_text(rel, also, kind):
+            shows_text = f.rule in _TEXT_RULES or f.title.startswith("Hidden message")
+            if shows_text and (f.rule, f.line, f.title, f.excerpt) not in mine:
+                f.detail = (f.detail + " " + _AS_UTF8).strip()
+                findings.append(f)
     findings.sort(key=lambda f: (-f.severity.rank, f.line, f.rule))
     return findings
 
