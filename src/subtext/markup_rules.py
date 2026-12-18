@@ -676,14 +676,22 @@ def scan_base64(path: str, kind: Kind, text: str, markdown: bool) -> list[Findin
         f = _encoded(path, kind, lines.of(m.start()), decoded, what)
         if f:
             findings.append(f)
-    # ROT13 and reversed text have no shape to search for, so every line is turned and checked against the phrase list.
-    for no, line in enumerate(text.split("\n"), 1):
+    # ROT13 and reversed text have no shape to search for, so the text is turned and checked against the phrase
+    # list. All the lines at once first: nearly always nothing matches, and then no line has to be looked at alone.
+    rows = text.split("\n")
+    together = "\n".join(line for line in rows if 20 <= len(line) <= 2000)
+    turns = []
+    if cues(together.translate(_ROT13)):
+        turns.append((lambda line: line.translate(_ROT13), "ROT13 text decodes to an instruction for an agent",
+                      "A person sees scrambled letters. A model can read ROT13."))
+    if cues(together[::-1]):
+        turns.append((lambda line: line.rstrip("\r")[::-1], "Reversed text reads as an instruction for an agent",
+                      "A person sees letters in no order. A model can read a line backwards."))
+    for no, line in enumerate(rows if turns else (), 1):
         if len(line) < 20 or len(line) > 2000:
             continue
-        for turned, title, seen in (
-            (line.translate(_ROT13), "ROT13 text decodes to an instruction for an agent", "A person sees scrambled letters. A model can read ROT13."),
-            (line.rstrip("\r")[::-1], "Reversed text reads as an instruction for an agent", "A person sees letters in no order. A model can read a line backwards."),
-        ):
+        for turn, title, seen in turns:
+            turned = turn(line)
             found = cues(turned)
             if found and not cues(line):
                 findings.append(Finding("ST009", _weight(found), path, no, title,
