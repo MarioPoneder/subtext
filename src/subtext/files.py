@@ -19,6 +19,12 @@ SKIP_DIRS = {
     ".next", ".nuxt", ".gradle", ".idea", "coverage", ".obsidian",
 }
 _QUIET_DIRS = {".git", ".hg", ".svn", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".idea"}
+_VCS_DIRS = {".git", ".hg", ".svn"}  # never entered: large, and nothing in them is a file of the working folder
+# Skipped at the top of a repository, and ordinary names for a folder of commands, skills or agents.
+_BUILD_NAMES = {"build", "dist", "target", "vendor", "coverage"}
+# Written for an agent to fetch when asked, and long by design.
+_LONG_BY_DESIGN = {"llms.txt", "llms-full.txt"}
+_SETTINGS_NAMES = {"settings.json", "settings.local.json", "config.toml", "config.json", "config.yaml", "config.yml"}
 SKIP_SUFFIXES = (".min.js", ".min.css", ".map", ".lock")
 SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock", "Cargo.lock", "go.sum"}
 
@@ -154,15 +160,42 @@ def loads_itself(rel: str) -> bool:
 
 
 def is_named_agent_file(rel: str) -> bool:
-    """True for a file that is an agent file by its own name or as an instruction file, and not only
-    because it is some JSON or YAML file inside an agent's folder. Such folders also hold data and caches."""
+    """True for a file that an agent loads whole and on its own, and that has no reason to be large.
+
+    That is a file named as an agent file (CLAUDE.md, .mcp.json), an instruction file in an
+    agent's dot-folder, and the agent's own settings there. It is not every JSON file beside
+    them, since those folders hold indexes and caches, not a text file in a folder that only
+    happens to be called agents or commands, and not llms.txt, which is long by design.
+    """
     name = rel.lower().rsplit("/", 1)[-1]
-    return classify(rel) is Kind.INSTRUCTIONS or name in _CONFIG_NAMES
+    if name in _LONG_BY_DESIGN:
+        return False
+    if classify(name) in (Kind.INSTRUCTIONS, Kind.CONFIG):
+        return True
+    kind = classify(rel)
+    if kind is Kind.INSTRUCTIONS:
+        return in_agent_folder(rel)
+    return kind is Kind.CONFIG and name in _SETTINGS_NAMES
+
+
+def holds_instructions(rel: str) -> bool:
+    """True when a Markdown file in this folder would be an agent instruction file."""
+    return bool(rel) and classify(rel + "/x.md") is Kind.INSTRUCTIONS
 
 
 def is_agent_folder(rel: str) -> bool:
-    """True when files in this folder would be agent instructions or agent config."""
-    return classify(rel + "/x.md") is Kind.INSTRUCTIONS or classify(rel + "/x.json") is Kind.CONFIG
+    """True when this folder holds agent instructions or agent config, itself or in a folder below it.
+
+    .claude/skills is one, and so is .github, because .github/instructions is.
+    """
+    if holds_instructions(rel) or classify(rel + "/x.json") is Kind.CONFIG:
+        return True
+    tail = "/" + rel.lower() + "/"
+    for known in _INSTRUCTION_DIRS + _CONFIG_DIRS:
+        parts = known.rstrip("/").split("/")
+        if known.startswith(".") and any(tail.endswith("/" + "/".join(parts[:k]) + "/") for k in range(1, len(parts))):
+            return True
+    return False
 
 
 def _is_link(entry: os.DirEntry) -> bool:
@@ -213,7 +246,7 @@ def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: li
             rel = prefix + entry.name
             target = None
             if _is_link(entry):
-                wanted = links is not None and (not names_only or loads_itself(rel))
+                wanted = links is not None and (not names_only or loads_itself(rel) or is_agent_folder(rel))
                 try:
                     target = Path(entry.path).resolve(strict=True)
                 except (OSError, RuntimeError):
@@ -232,13 +265,15 @@ def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: li
                 if _excluded(rel + "/", excludes):
                     continue
                 skip = not include_all and entry.name in SKIP_DIRS
-                if skip and entry.name in _QUIET_DIRS:
+                if skip and entry.name in _VCS_DIRS:
                     continue
+                if skip and entry.name in _BUILD_NAMES and holds_instructions(prefix.rstrip("/")):
+                    skip = False  # commands/build/ is a folder of commands, not build output
                 if target is not None:
                     if target in followed:
                         continue  # a link back to a folder that was already entered through a link
                     followed.add(target)
-                if skip and not names_only and skipped is not None:
+                if skip and not names_only and skipped is not None and entry.name not in _QUIET_DIRS:
                     skipped.append(rel)
                 below.append((entry.path, rel + "/", names_only or skip))
             elif is_file:

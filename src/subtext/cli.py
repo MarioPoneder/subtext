@@ -72,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("-o", "--output", type=Path, help="write the report to a file")
     scan.add_argument("--fail-on", choices=[s.value for s in Severity],
                       help="exit with status 1 if any finding is at or above this severity (for CI). "
-                           "Status 2 means the scan could not read something it should have, with or without this option")
+                           "Status 2 means the scan could not read something it should have, with or without this option "
+                           "and whatever was found")
 
     rev = sub.add_parser("reveal", help="print the lines of a file that hold invisible characters, spelled out")
     rev.add_argument("file", help="file to read. Use - for standard input")
@@ -136,14 +137,15 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sys.stdout.write(text)
 
+    if report.errors:
+        # Something that should have been read was not, and the report says what. 0 and 1 are verdicts on a
+        # complete scan, so this comes first: findings at the threshold do not turn an incomplete scan into a 1.
+        print(f"subtext: the scan is incomplete, {report.errors} could not be read", file=sys.stderr)
+        return 2
     if args.fail_on:
         threshold = Severity(args.fail_on).rank
         if any(f.severity.rank >= threshold for f in report.findings):
             return 1
-    if report.errors:
-        # Not a clean pass: something that should have been read was not. The report says what.
-        print(f"subtext: the scan is incomplete, {report.errors} could not be read", file=sys.stderr)
-        return 2
     return 0
 
 

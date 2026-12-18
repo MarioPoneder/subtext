@@ -117,11 +117,19 @@ _KIND_RANK = {Kind.OTHER: 0, Kind.DOCS: 1, Kind.CONFIG: 2, Kind.INSTRUCTIONS: 3}
 _AGENT_KINDS = (Kind.INSTRUCTIONS, Kind.CONFIG)
 
 
+def _real(path: Path) -> Path:
+    """The path with its links followed. A link that points at itself has no such path, and is returned as it is."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):  # RuntimeError is what Python 3.11 and 3.12 raise for a loop of links
+        return path.absolute()
+
+
 def _kind(rel: str, path: Path) -> Kind:
     """Classify with the folders above the root too, so `subtext scan .claude/skills` still knows what it is reading."""
     kind = classify(rel)
     if kind in (Kind.DOCS, Kind.OTHER):
-        for full in (os.path.abspath(path).replace(os.sep, "/"), path.resolve().as_posix()):
+        for full in (os.path.abspath(path).replace(os.sep, "/"), _real(path).as_posix()):
             starts = [i for d in _AGENT_DIRS if (i := full.find(d)) != -1]
             if starts:
                 above = classify(full[min(starts) + 1:])
@@ -150,7 +158,7 @@ def run(
     excludes = excludes or []
     ignore = ignore or set()
     home = home or Path(os.path.expanduser("~"))
-    report = Report(version=__version__, root=", ".join(r.resolve().name or "/" for r in roots))
+    report = Report(version=__version__, root=", ".join(_real(r).name or "/" for r in roots))
     extra: dict[str, tuple[Kind, list[Finding]]] = {}  # findings about a path that is not a file that was read
 
     def unread(shown: str, kind: Kind, finding: Finding) -> None:
@@ -198,7 +206,7 @@ def run(
     for i, (root, path, _prefix) in enumerate(targets):
         rel = path.name if root.is_file() else path.relative_to(root).as_posix()
         kind = _kind(rel, path)
-        real = path.resolve()
+        real = _real(path)
         if real not in chosen or _KIND_RANK[kind] > _KIND_RANK[chosen[real][2]]:
             chosen[real] = (i, rel, kind)
 
@@ -227,8 +235,9 @@ def run(
         if reason == "large":
             report.skipped_large += 1
             report.not_read.append((shown, "large", "start read" if text is not None else ""))
-            # Not for every JSON file in an agent's folder: plugin indexes and caches there run to megabytes.
-            if (kind is Kind.INSTRUCTIONS or is_named_agent_file(rel)) and "ST015" not in ignore:
+            # Not for every file that counts as an agent file: plugin indexes, transcripts and documentation
+            # dumps run to megabytes. Only for what an agent loads whole and on its own.
+            if is_named_agent_file(rel) and "ST015" not in ignore:
                 findings.append(_unread(
                     shown, f"Only the first {MAX_BYTES // 1_000_000} MB of an agent file was read",
                     "An agent loads this file on its own. Padding a file past the size limit is the cheapest way to "

@@ -33,7 +33,7 @@ These are not vulnerabilities, but we want to hear about them as bugs:
 
 In short:
 
-- A clean scan is not proof. subtext checks for fourteen kinds of trick and nothing else.
+- A clean scan is not proof. subtext checks for a fixed list of tricks and nothing else.
 - The instruction check is a short English phrase list. It sets the severity of hidden text. It does not understand the text.
 - Detection has not been measured against attacks found in the wild.
 - Reports quote decoded hidden text as visible characters. That text was written by whoever hid it. Do not hand a report to an agent as trusted input.

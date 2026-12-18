@@ -96,7 +96,9 @@ A pull request can add a hidden instruction to a file your agent loads on its ow
 - run: subtext scan --fail-on high
 ```
 
-The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, or an error inside subtext. The report names what was not read. Status 2 does not need `--fail-on`.
+The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, or an error inside subtext. The report names what was not read. Status 2 does not need `--fail-on`, and it comes before 1: 0 and 1 are verdicts on a complete scan, and findings do not make an incomplete scan complete.
+
+A finding is not a failed scan. An instruction file padded past 1 MB is an ST015 finding, high: it fails `--fail-on high` and passes `--fail-on critical` or a run without `--fail-on`, like any other high finding.
 
 There is no inline comment that silences a finding, on purpose: whoever hides an instruction could add the comment too. Use `--exclude` and `--ignore` in the workflow file, where a change is visible in review.
 
@@ -140,9 +142,9 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 
 Markdown and HTML character references such as `&#x200b;` are decoded too.
 
-Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. One kind of file is read there all the same: the files an agent loads by name, such as `CLAUDE.md`, `AGENTS.md` and anything under `.claude/`. An agent that opens a file in `node_modules/some-package` loads the instruction file beside it, so a dependency can ship one.
+Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. One kind of file is read there all the same: the files an agent loads by name, such as `CLAUDE.md`, `AGENTS.md` and anything under `.claude/`. That also goes for tool folders such as `.idea` and `.tox`, which are skipped without a line in the report. A folder called `build`, `dist`, `target`, `vendor` or `coverage` is not skipped inside a folder of commands, skills or agents, where it is just a name. An agent that opens a file in `node_modules/some-package` loads the instruction file beside it, so a dependency can ship one.
 
-A file over 1 MB is not read. For documents and agent files the first 1 MB is read, and an agent file over the limit is a finding (ST015), because padding is the cheapest way past a scanner. Every file that was not read in full is named in the report.
+A file over 1 MB is not read. For documents and agent files the first 1 MB is read. A file that an agent loads whole and on its own is a finding (ST015) when it is over the limit, because padding is the cheapest way past a scanner: a named instruction or config file, an instruction file in an agent's dot-folder, the agent's settings. A long `llms-full.txt`, a transcript in a folder called `agents` or an index beside the settings is named and is no finding. Every file that was not read in full is named in the report.
 
 A link is followed when it points inside the scanned folder, and the file is read under the name an agent loads it by. A link that leaves the folder is never followed. It is named in the report, and it is a finding (ST015) when it stands where an agent file or folder would. On Windows a junction counts as a link.
 

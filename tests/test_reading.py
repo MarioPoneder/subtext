@@ -204,8 +204,8 @@ def test_unreadable_file_is_never_a_clean_pass(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "2 unreadable (CLAUDE.md: PermissionError, notes.md: PermissionError)" in captured.out
     assert "The scan is incomplete: 2 files or folders" in captured.out and "incomplete" in captured.err
-    # A finding at the threshold still gives 1. Below it, the unread file gives 2 and never 0.
-    assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 1
+    # 0 and 1 are verdicts on a complete scan. This one is not complete, so it is 2 whatever was found.
+    assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 2
     assert main(["scan", str(tmp_path), "--fail-on", "critical"]) == 2
     assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md"]) == 2
     assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md", "--exclude", "notes.md"]) == 0
@@ -472,3 +472,108 @@ def test_binary_looking_text_still_gives_up_what_is_hidden_in_it(tmp_path):
     report, hits = found(tmp_path)
     assert sorted(hits, key=str) == sorted([("ST001", Severity.CRITICAL), ("ST006", Severity.HIGH), ("ST003", Severity.HIGH),
                                            ("ST005", Severity.MEDIUM)], key=str)
+
+
+# --- Found in review of the unread-file work ---
+
+
+def test_a_link_that_points_at_itself_does_not_stop_the_scan(tmp_path, capsys):
+    """On Python 3.11 and 3.12 resolving such a link raises RuntimeError, and the scan ended with a traceback."""
+    (tmp_path / "CLAUDE.md").write_bytes(COMMENT)
+    link(tmp_path / "loop.md", "loop.md")
+    link(tmp_path / "a.md", "b.md")
+    link(tmp_path / "b.md", "a.md")
+    link(tmp_path / "AGENTS.md", "AGENTS.md")
+    report = run([tmp_path])
+    assert [(f.rule, f.severity, f.path) for f in report.findings] == [("ST006", Severity.CRITICAL, "CLAUDE.md")]
+    assert sorted(p for p, why, _n in report.not_read if why == "broken link") == ["AGENTS.md", "a.md", "b.md", "loop.md"]
+    assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 1
+    assert "4 broken links" in capsys.readouterr().out
+
+
+def test_links_out_of_the_folder_that_are_agent_folders_by_their_name(tmp_path, capsys):
+    """.github, .windsurf and .kiro hold instruction folders. As links out of the scanned folder they were only listed."""
+    outside = tmp_path / "outside"
+    repo = tmp_path / "repo"
+    for folder in ("gh/instructions", "w/rules", "k/steering", "c/commands", "docs"):
+        (outside / folder).mkdir(parents=True)
+    (outside / "gh" / "copilot-instructions.md").write_bytes(COMMENT)
+    (repo / "node_modules" / "pkg").mkdir(parents=True)
+    link(repo / ".github", outside / "gh", directory=True)
+    link(repo / ".windsurf", outside / "w", directory=True)
+    link(repo / ".kiro", outside / "k", directory=True)
+    link(repo / "node_modules" / "pkg" / ".claude", outside / "c", directory=True)
+    link(repo / "notes", outside / "docs", directory=True)
+    report = run([repo])
+    assert sorted((f.rule, f.path) for f in report.findings) == [
+        ("ST015", ".github"), ("ST015", ".kiro"), ("ST015", ".windsurf"), ("ST015", "node_modules/pkg/.claude")]
+    assert sorted(p for p, why, _n in report.not_read if why == "link") == [
+        ".github", ".kiro", ".windsurf", "node_modules/pkg/.claude", "notes"]
+    assert main(["scan", str(repo), "--fail-on", "high"]) == 1
+    capsys.readouterr()
+
+
+def test_only_files_an_agent_loads_whole_are_a_finding_when_large(tmp_path, capsys):
+    """An ordinary repository failed the gate: a documentation dump, a transcript in a folder called agents."""
+    big = b"The quick brown fox jumps over the lazy dog.\n" * 30_000
+    quiet = ["public/llms-full.txt", "dist/llms-full.txt", "llms.txt", "agents/transcripts/run1.txt", "src/commands/fixture.txt",
+             "skills/data/corpus.txt", ".claude/plugins/index.json", "docs/big.md"]
+    loud = ["CLAUDE.md", "sub/AGENTS.md", ".cursorrules", ".claude/commands/deploy.md", ".claude/skills/x/SKILL.md",
+            ".roo/rules/general", ".mcp.json", ".claude/settings.json", ".codex/config.toml"]
+    for name in quiet + loud:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(big)
+    report = run([tmp_path])
+    assert sorted(f.path for f in report.findings if f.rule == "ST015") == sorted(loud)
+    assert all(f.rule == "ST015" for f in report.findings)
+    for name in loud:
+        (tmp_path / name).unlink()
+    assert main(["scan", str(tmp_path), "--fail-on", "low"]) == 0
+    out = capsys.readouterr().out
+    assert "nothing hidden found" in out and "over 1 MB (" in out
+
+
+def test_folders_with_build_names_inside_an_instruction_folder_are_read(tmp_path):
+    """A plugin's commands/build/release.md is the command /build:release. The folder name is on the skip list."""
+    read = ["commands/build/release.md", "agents/dist/helper.md", "skills/vendor/notes.md", ".claude/skills/build/reference.md",
+            ".claude/commands/target/go.md"]
+    not_read = ["skills/pdf/node_modules/dep/README.md", "build/notes.md", "docs/dist/page.md", "commands/x/.venv/lib/readme.md"]
+    for name in read + not_read:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(COMMENT)
+    report = run([tmp_path])
+    assert sorted(fr.path for fr in report.files) == sorted(read)
+    assert sorted(report.skipped_folders) == ["build", "commands/x/.venv", "docs/dist", "skills/pdf/node_modules"]
+
+
+def test_agent_files_in_tool_folders_are_read_and_version_control_is_not(tmp_path):
+    for folder in (".idea", ".tox", "__pycache__", ".pytest_cache", ".git", ".hg"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "CLAUDE.md").write_bytes(COMMENT)
+        (tmp_path / folder / "notes.md").write_bytes(COMMENT)
+    report = run([tmp_path])
+    assert sorted(fr.path for fr in report.files) == [".idea/CLAUDE.md", ".pytest_cache/CLAUDE.md", ".tox/CLAUDE.md", "__pycache__/CLAUDE.md"]
+    assert report.skipped_folders == []  # these folders are not worth a line in the report
+
+
+def test_an_incomplete_scan_is_status_2_even_with_findings(tmp_path, monkeypatch, capsys):
+    (tmp_path / "CLAUDE.md").write_bytes(COMMENT)
+    (tmp_path / "notes.md").write_bytes(b"# Notes\n")
+    real_open = open
+
+    def refuse(path, *args, **kwargs):
+        if os.path.basename(path) == "notes.md":
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(files_module, "open", refuse, raising=False)
+    for args in ([], ["--fail-on", "low"], ["--fail-on", "critical"], ["--format", "json"], ["--verbose"]):
+        assert main(["scan", str(tmp_path), *args]) == 2, args
+    out = capsys.readouterr()
+    assert "CRITICAL" in out.out and "The scan is incomplete" in out.out and "incomplete" in out.err
+    monkeypatch.undo()
+    assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 1
+    assert main(["scan", str(tmp_path)]) == 0
+    capsys.readouterr()
