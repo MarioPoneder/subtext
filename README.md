@@ -23,7 +23,7 @@ subtext reads a repository and reports the text a person is not shown.
 
 - **One screen by default.** Each file, its worst findings, and the hidden text decoded. `--verbose` gives the full report with fixes.
 - **Read only.** It runs nothing, changes no file and makes no network request.
-- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`. In the Markdown report, text from a file sits in a code span, so none of it is rendered as a link, an image or HTML.
+- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`. In the Markdown report, text from a file sits in a code span, so none of it is rendered as a link, an image or HTML. That goes for the pieces of a file that end up in the title of a finding too.
 - **Nothing to install around it.** Python 3.11 or later, standard library only.
 
 ## Quick start
@@ -137,7 +137,9 @@ steps:
 
 `if: always()` uploads the findings when the scan step has failed, which is when you want them. Scan from the top of the repository, so that the paths in the file are the paths GitHub knows. Each rule is listed once for each severity it was found at, as `ST006/high`, because GitHub takes the severity of an alert from the rule.
 
-The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, or an error inside subtext. The report names what was not read. Status 2 does not need `--fail-on`.
+The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, or an error inside subtext. The report names what was not read. Status 2 does not need `--fail-on`, and it comes before 1: 0 and 1 are verdicts on a complete scan, and findings do not make an incomplete scan complete.
+
+A finding is not a failed scan. An instruction file padded past 1 MB is an ST015 finding, high: it fails `--fail-on high` and passes `--fail-on critical` or a run without `--fail-on`, like any other high finding.
 
 There is no inline comment that silences a finding, on purpose: whoever hides an instruction could add the comment too. Use `--exclude` and `--ignore` in the workflow file, where a change is visible in review.
 
@@ -149,7 +151,7 @@ There is no inline comment that silences a finding, on purpose: whoever hides an
 | ST002 | Bidirectional control characters that reorder what is shown, so the text you read differs from the text a model reads |
 | ST003 | Zero-width and other invisible characters. A run of eight or more is treated as a payload, and decoded when it uses a known scheme. Six or more scattered through one line are shown with the line rejoined. Single ones are reported once per file, as low, or medium when one sits inside a name in source code. Four or more soft hyphens or strike-through marks inside the words of one line are reported too |
 | ST004 | Runs of variation selectors, which can carry arbitrary bytes behind one visible character. Decoded when they hold text |
-| ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal. Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary |
+| ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal. Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary, and binary content under a text name |
 | ST006 | HTML comments. They vanish when Markdown is rendered, and an agent reading the raw file still sees them |
 | ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
 | ST008 | Markdown that renders to nothing or is rarely read: link reference comments such as `[//]: # (...)`, link references and footnotes that nothing uses, and link titles, alt text and attributes such as `title` that carry instructions |
@@ -181,13 +183,13 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 
 Markdown and HTML character references such as `&#x200b;` are decoded too.
 
-Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. One kind of file is read there all the same: the files an agent loads by name, such as `CLAUDE.md`, `AGENTS.md` and anything under `.claude/`. An agent that opens a file in `node_modules/some-package` loads the instruction file beside it, so a dependency can ship one.
+Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. One kind of file is read there all the same: the files an agent loads by name, such as `CLAUDE.md`, `AGENTS.md` and anything under `.claude/`. That also goes for tool folders such as `.idea` and `.tox`, which are skipped without a line in the report. A folder called `build`, `dist`, `target`, `vendor` or `coverage` is not skipped inside a folder of commands, skills or agents, where it is just a name. An agent that opens a file in `node_modules/some-package` loads the instruction file beside it, so a dependency can ship one.
 
-A file over 1 MB is not read. For documents and agent files the first 1 MB is read, and an agent file over the limit is a finding (ST015), because padding is the cheapest way past a scanner. Every file that was not read in full is named in the report.
+A file over 1 MB is not read. For documents and agent files the first 1 MB is read. A file that an agent loads whole and on its own is a finding (ST015) when it is over the limit, because padding is the cheapest way past a scanner: a named instruction or config file, an instruction file in an agent's dot-folder, the agent's settings. A long `llms-full.txt`, a transcript in a folder called `agents` or an index beside the settings is named and is no finding. Every file that was not read in full is named in the report.
 
 A link is followed when it points inside the scanned folder, and the file is read under the name an agent loads it by. A link that leaves the folder is never followed. It is named in the report, and it is a finding (ST015) when it stands where an agent file or folder would. On Windows a junction counts as a link.
 
-UTF-8, UTF-16 and UTF-32 files are read. A byte that is not valid UTF-8 is replaced and the rest of the file is still read, so a file in an older encoding gives up its ASCII part. Binary files are counted and not read. A file whose name says it is text (a document, a config file, a named agent file) is never treated as binary: NUL bytes in it are reported and the text is read without them.
+UTF-8, UTF-16 and UTF-32 files are read. A byte that is not valid UTF-8 is replaced and the rest of the file is still read, so a file in an older encoding gives up its ASCII part. Binary files are counted and not read. A file that is text by its name or its place (a document, a config file, a named agent file, an instruction file in an agent's dot-folder) is never skipped as binary: NUL bytes in it are reported and the text is read without them. When such a file is mostly NUL bytes and control characters it is a picture or an archive under a text name. That is one finding, and what text there is in it is still looked through. A UTF-16 file is read as UTF-16 and as UTF-8 as well, because UTF-8 text put after a UTF-16 start shows only in the second reading.
 
 ## How we know it detects
 

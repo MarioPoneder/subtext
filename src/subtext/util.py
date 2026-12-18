@@ -37,8 +37,8 @@ NAMES = {
 
 
 # Assigned characters that are neither controls nor spaces and still draw nothing: the braille blank,
-# two Khmer vowels, the Mongolian variation selectors and the Khitan filler.
-BLANK = {0x2800, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x16FE4}
+# two Khmer vowels, the Mongolian variation selectors, the Khitan filler and the musical null notehead.
+BLANK = {0x2800, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x16FE4, 0x1D159}
 
 
 def char_name(ch: str) -> str:
