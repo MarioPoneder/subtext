@@ -4,6 +4,8 @@
   description: Find instructions that are hidden from people and readable by AI agents
   entry: subtext scan --fail-on high
   language: python
-  types: [text]
+  # Every file, and not only what pre-commit takes for text: it calls a .cursorrules with one NUL byte in it
+  # binary, and that is a file subtext has to see. subtext leaves real binaries alone itself.
+  types: [file]
   exclude: '(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$|\.min\.(js|css)$|\.map$'
   require_serial: true

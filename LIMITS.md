@@ -125,6 +125,7 @@ These are not hidden from a person who opens the file, so the hiding rules do no
 | Lock files and minified files | Skipped unless you pass `--all`, and not counted |
 | Anything behind a link that leaves the scanned folder | Never followed. The link is named in the report, and is a finding (ST015) when it stands where an agent file or folder would. Links that stay inside the scanned folder are followed. With `--user` the home folder is the boundary |
 | A folder or file that the operating system will not open | Named in the report. The exit status is 2 |
+| What lies behind a link that you name on the command line yourself | Read. Only what a scan comes across by itself, in a folder or in a list given with `--files-from`, is held to the folder |
 | Files that only exist on another branch, in history, or in a submodule that is not checked out | Only the working folder is read |
 
 ## What never reaches the disk

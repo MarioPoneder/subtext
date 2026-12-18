@@ -121,8 +121,11 @@ def main(argv: list[str] | None = None) -> int:
         try:
             data = sys.stdin.buffer.read() if args.files_from == "-" else Path(args.files_from).read_bytes()
         except OSError as exc:
-            parser.error(f"cannot read {args.files_from}: {exc.strerror or type(exc).__name__}")
-        listed = [os.fsdecode(name).strip("\r") for name in data.replace(b"\n", b"\0").split(b"\0")]
+            parser.error(f"cannot read {safe(args.files_from)}: {exc.strerror or type(exc).__name__}")
+        # `git diff -z` ends every name with a NUL byte, because a name can hold a line break. A list with a NUL
+        # byte in it is split there and nowhere else. A list without one has a name to a line.
+        names = data.split(b"\0") if b"\0" in data else [name.rstrip(b"\r") for name in data.split(b"\n")]
+        listed = [os.fsdecode(name) for name in names]
         report = run([Path(name) for name in listed if name.strip()], excludes=args.exclude, ignore=ignore,
                      include_all=args.all, user=args.user, home=args.home, listed=True)
     elif args.paths == ["-"]:

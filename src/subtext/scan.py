@@ -193,7 +193,20 @@ def run(
 
     targets: list[tuple[Path, Path, str]] = []  # (root, file, prefix shown before the relative path)
     many = len(roots) > 1
+    here = _real(Path.cwd())
     for root in roots:
+        if listed and root.is_symlink():
+            # A list is treated like the folder it came from, and a folder scan does not follow a link out of it.
+            # For a list that folder is the current one, which is where the names in a diff start from.
+            named = root.as_posix()
+            try:
+                target = root.resolve(strict=True)
+            except (OSError, RuntimeError):
+                report.not_read.append((named, "broken link", ""))
+                continue
+            if target != here and here not in target.parents:
+                note_links([(named, "outside", target.as_posix())], "", Path("."))
+                continue
         if listed and not root.exists():
             report.not_read.append((root.as_posix(), "missing", ""))
             continue
