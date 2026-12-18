@@ -246,11 +246,17 @@ class UnicodeScan:
 
             vs = "".join(c for c in run if _is_vs(ord(c)))
             supplement = any(ord(c) >= 0xE0100 for c in vs)
-            # An emoji selector typed or pasted twice ("warning sign, VS16, VS16") is a slip. A few copies of
-            # the one selector carry nothing; a long run is still reported.
-            doubled = len(vs) < RUN_THRESHOLD and vs in (chr(0xFE0E) * len(vs), chr(0xFE0F) * len(vs))
+            # An emoji selector typed or pasted twice after a sign ("warning sign, VS16, VS16") is a slip, and the
+            # extra copies are counted with the loose invisible characters. After a letter or a digit a selector
+            # has no business at all, and the number of copies can carry bits, so there it is a run like any other.
+            doubled = (len(vs) < RUN_THRESHOLD and vs in (chr(0xFE0E) * len(vs), chr(0xFE0F) * len(vs))
+                       and not before.isalnum())
             if (len(vs) >= 2 and not doubled) or (supplement and not (before and ord(before) >= 0x2E80)):
                 self._selectors(no, col, vs, note)
+            elif len(vs) >= 2:
+                stray = vs if not before or before.isspace() else vs[1:]
+                self._loose[char_name(vs[0])] += len(stray)
+                self._loose_lines.append(no)
 
             zw = "".join(c for c in run if ord(c) in ZERO_WIDTH)
             if len(zw) >= RUN_THRESHOLD:

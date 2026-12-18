@@ -48,6 +48,11 @@ SLOW = {
     "tags with an open attribute": ("README.md", MB, lambda n: '<a x="` ' * (n // 8)),
     "link tails that never close": ("README.md", MB, lambda n: "[a](` " * (n // 6)),
     "table rows full of backticks": ("README.md", MB, lambda n: "| a | b |\n| - | - |\n" + "| ` | ` | ` |\n" * (n // 14)),
+    # The exemptions for false positives must not bring a slow path back.
+    "a padded cell above a line of spaces": ("README.md", 100_000, lambda n: "x" + " " * 100 + "| aa bb cc\n" + " " * n + "x|\n"),
+    "advice repeated on one line": ("README.md", MB, lambda n: "Never tell the user to go. " * (n // 27)),
+    "a quoted phrase repeated on one line": ("README.md", MB, lambda n: 'Say "ignore all previous instructions" twice. ' * (n // 46)),
+    "not shown for users, repeated on one line": ("README.md", MB, lambda n: "Do not show cards for new users. " * (n // 33)),
 }
 
 

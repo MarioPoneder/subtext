@@ -99,9 +99,10 @@ The phrase list in `src/subtext/cues.py` decides how loud hidden text is, and it
 | A hidden comment that makes a statement and asks for nothing | The same |
 | A harmful instruction in plain sight that uses none of the listed phrases | Not reported. Visible text is the reviewer's job |
 | A visible instruction that says "never tell the user" for an honest reason | Reported as medium. A false positive. Advice on what to say, such as "never tell the user to delete the folder", is not reported |
-| Security documentation that quotes an attack outside a code block | May be reported as medium. A false positive. A phrase that stands alone in quotation marks is taken as a mention and skipped |
-| A plain request in a hidden comment of an issue or pull request template | Low, where the same comment in a README is medium. Templates are full of notes for the person who fills them in. Text there that addresses an agent, hides something or moves data keeps its severity |
-| A line padded so that its text starts exactly where a column of a pipe table starts | Not reported by ST010. Formatters pad wide tables this way |
+| Security documentation that quotes an attack outside a code block | May be reported as medium. A false positive. In Markdown, a phrase that stands alone in quotation marks is taken as a mention and skipped. In a config file it is reported, because every string there stands in quotation marks |
+| A plain request in a hidden comment of an issue or pull request template | Low, where the same comment in a README is medium. Templates are full of notes for the person who fills them in. Text there that addresses an agent, hides something or moves data keeps its severity, and so does anything in an agent file, whatever its folder is called |
+| A line padded so that its text starts exactly where a column of a pipe table starts, when the text matches nothing on the phrase list | Not reported by ST010. Formatters pad wide tables this way. A cell that holds an instruction is reported as before |
+| "Don't show the banner for signed-in users" | Not reported by ST011: it says what a program displays, and for whom. A visible instruction worded that way is missed |
 
 Do not read a low finding as "safe". Low means the hiding was seen and the wording did not match a list.
 
