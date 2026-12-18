@@ -117,6 +117,13 @@ def loads_itself(rel: str) -> bool:
     return any("/" + d in low for d in _INSTRUCTION_DIRS + _CONFIG_DIRS if d.startswith("."))
 
 
+def is_named_agent_file(rel: str) -> bool:
+    """True for a file that is an agent file by its own name or as an instruction file, and not only
+    because it is some JSON or YAML file inside an agent's folder. Such folders also hold data and caches."""
+    name = rel.lower().rsplit("/", 1)[-1]
+    return classify(rel) is Kind.INSTRUCTIONS or name in _CONFIG_NAMES
+
+
 def is_agent_folder(rel: str) -> bool:
     """True when files in this folder would be agent instructions or agent config."""
     return classify(rel + "/x.md") is Kind.INSTRUCTIONS or classify(rel + "/x.json") is Kind.CONFIG
@@ -258,7 +265,8 @@ def read_text(path: Path, texty: bool = False, head: bool = False) -> tuple[str 
 
     "binary": not text, nothing read. "large": over MAX_BYTES. With head, the text is the
     start of the file up to the last line that fits; without it, nothing is read.
-    "unreadable (ErrorName)": the file could not be opened or read.
+    "unreadable (ErrorName)": the file could not be opened or read. "gone": it was there when
+    the folder was listed and is not any more, which is nobody's fault.
     """
     try:
         large = path.stat().st_size > MAX_BYTES
@@ -266,6 +274,8 @@ def read_text(path: Path, texty: bool = False, head: bool = False) -> tuple[str 
             return None, "large"
         with open(path, "rb") as fh:
             data = fh.read(MAX_BYTES + 1)
+    except FileNotFoundError:
+        return None, "gone"
     except OSError as exc:
         return None, f"unreadable ({type(exc).__name__})"
     if len(data) > MAX_BYTES:  # also catches a file that grew, or one whose size was not known

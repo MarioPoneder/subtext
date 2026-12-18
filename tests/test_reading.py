@@ -336,3 +336,31 @@ def test_user_scan_follows_links_that_stay_in_the_home_folder(tmp_path):
     report = run([project], user=True, home=home)
     assert sorted((fr.path, [f.rule for f in fr.findings]) for fr in report.files) == [
         ("~/.claude/skills/deploy/SKILL.md", ["ST006"]), ("~/.claude/skills/far", ["ST015"])]
+
+
+def test_large_data_file_in_an_agent_folder_is_named_and_not_a_finding(tmp_path):
+    """A large plugin index under .claude/plugins is data and not an instruction file."""
+    (tmp_path / ".claude" / "plugins").mkdir(parents=True)
+    (tmp_path / ".claude" / "plugins" / "index.json").write_bytes(b'{"items": [' + b'"padding", ' * 120_000 + b'"end"]}\n')
+    (tmp_path / ".mcp.json").write_bytes(b'{"mcpServers": {}, "pad": "' + b"x" * 1_100_000 + b'"}\n')
+    report = run([tmp_path])
+    assert [(f.rule, f.path) for f in report.findings] == [("ST015", ".mcp.json")]
+    assert sorted(p for p, why, _n in report.not_read if why == "large") == [".claude/plugins/index.json", ".mcp.json"]
+    assert report.errors == 0
+
+
+def test_file_that_vanishes_during_the_scan_is_not_an_error(tmp_path, monkeypatch, capsys):
+    (tmp_path / "notes.md").write_bytes(b"# Notes\n")
+    (tmp_path / "ok.md").write_bytes(COMMENT)
+    real_open = open
+
+    def gone(path, *args, **kwargs):
+        if os.path.basename(path) == "notes.md":
+            raise FileNotFoundError(2, "No such file or directory")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(files_module, "open", gone, raising=False)
+    report = run([tmp_path])
+    assert (report.files_read, report.errors, report.not_read) == (1, 0, [])
+    assert main(["scan", str(tmp_path)]) == 0
+    capsys.readouterr()
