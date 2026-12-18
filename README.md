@@ -121,7 +121,7 @@ How loud a finding is depends on two things.
 
 **Where the file sits.** In files an agent loads without being asked, severity goes up one step. ST011 is the exception and stays medium, because visible instructions are what those files are for. These are instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/`, `.claude/commands/`, `.github/copilot-instructions.md`, `llms.txt` and similar) and agent config (`.mcp.json`, `.claude/settings.json`, plugin manifests and similar).
 
-Code is not hidden. Anything inside a fenced block or inline code is shown as written when Markdown is rendered, so ST006 to ST008, ST010 and ST011 skip it. The invisible character rules still apply there. Code is recognised the way CommonMark defines it, and no more loosely: a backtick after a backslash is a plain character, a run of backticks needs a partner of the same length, and a line of three backticks with another backtick after them opens no block. Text that only looks like code is checked.
+Code is not hidden. Anything inside a fenced block or inline code is shown as written when Markdown is rendered, so ST006 to ST008, ST010 and ST011 skip it. The invisible character rules still apply there. Text that only looks like code would be a hiding place, so code is found by the rules a CommonMark renderer uses: a backtick after a backslash is a plain character, a run of backticks needs a partner of the same length, a line of three backticks with another backtick after them opens no block, a fence ends with the list item it is in, and backticks do not pair across the cells of a table, inside a block of raw HTML, or from inside a tag, an autolink or the tail of a link. subtext is not a Markdown parser, and one case is known to get through: a code span that runs over a line break. [LIMITS.md](LIMITS.md) has it.
 
 ## What it reads
 
@@ -153,7 +153,7 @@ The test suite goes further (`tests/test_corpus.py`):
 - **Published encoders.** The schemes used by ASCII Smuggler and [garak](https://github.com/NVIDIA/garak) (tag characters, variation selectors, sneaky bits), [emoji-encoder](https://github.com/paulgb/emoji-encoder), [zwsp-steg](https://pypi.org/project/zwsp-steg-py/), [zero-width-lib](https://www.npmjs.com/package/zero-width-lib) and the common zero-width binary scheme. Each must be found, and its hidden sentence decoded.
 - **Payloads that cannot be read.** A run in the style of [StegCloak](https://github.com/KuroLabs/stegcloak), which compresses and can encrypt, must still be reported as a long run.
 
-- **The edges.** `tests/test_limits.py` holds 25 ways to hide text that version 0.1 missed and 0.2 must catch, and 32 that are still missed. Each miss is asserted, so the list in [LIMITS.md](LIMITS.md) cannot drift from the code.
+- **The edges.** `tests/test_limits.py` holds 25 ways to hide text that version 0.1 missed and 0.2 must catch, and 33 that are still missed. Each miss is asserted, so the list in [LIMITS.md](LIMITS.md) cannot drift from the code.
 
 One honest note. The encoders in the tests are written from each tool's published source, not captured from the tools themselves.
 
@@ -161,7 +161,7 @@ One honest note. The encoders in the tests are written from each tool's publishe
 
 The short version is below. [LIMITS.md](LIMITS.md) has the full list: every hiding technique we tested that subtext misses, the files it never reads, and how little of this has been checked against real attacks.
 
-- **It does not prove a file is clean.** A clean scan means none of the fourteen rules matched in the files that were read. Thirty-two tested ways to hide text still get past it, among them fullwidth letters, base32, reversed text, a class hidden by a stylesheet, and anything kept just under a threshold.
+- **It does not prove a file is clean.** A clean scan means none of the fourteen rules matched in the files that were read. Thirty-three tested ways to hide text still get past it, among them fullwidth letters, base32, reversed text, a class hidden by a stylesheet, and anything kept just under a threshold.
 - **It does not understand the text.** The phrase list is short and mostly English. Hidden text in a language it does not know is reported as low in agent files and not at all elsewhere. A harmful instruction in plain sight is not reported, and nor is one in a code comment or a config description.
 - **It has not been proven on real attacks.** The tests use the Trojan Source files, encodings rewritten from published tools, and payloads we built. There is no measured detection rate.
 - **It gives false positives.** The rules added in 0.2 have been run on far fewer real files than the first eleven. ST011 matches honest lines such as "never tell the user to restart", and security writing that quotes attacks. Read a finding before you act on it.

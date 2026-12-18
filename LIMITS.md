@@ -83,6 +83,7 @@ All tested, all missed.
 | Text after fewer than 80 spaces, or after fewer than 30 blank lines | Below the thresholds |
 | Text after a long run of spaces when fewer than three words follow | Skipped, because table rows look like this |
 | A comment or hidden element inside a Jupyter notebook cell | Notebooks are read as JSON and not as Markdown |
+| A comment after a code span that runs over a line break, when that changes which backticks pair on the second line | Code spans are paired within one line. On the second line the backticks then pair differently from how a renderer pairs them, and what stands between them is taken for code |
 
 Where a hosting site removes inline styles when it shows a Markdown file, text "hidden" that way is in fact visible there. subtext reports it anyway, because other viewers and editors do hide it.
 
@@ -150,7 +151,7 @@ subtext reports what is in a file. It does not know what a given agent or model 
 
 ## Time
 
-Every rule reads a file in time that grows with its size and not with the square of it, so a file written to stall a scan does not. `tests/test_performance.py` holds fourteen inputs that took version 0.2.0 from 19 seconds to hours, each of which now takes about a second or less.
+Every rule reads a file in time that grows with its size and not with the square of it, so a file written to stall a scan does not. `tests/test_performance.py` holds the inputs that took version 0.2.0 from seconds to hours, each of which now takes about a second or less at the size it is tested at.
 
 One limit comes with that. Hidden elements that sit inside each other are each read up to their closing tag, and subtext stops once it has read four times the size of the file that way. It reports the place as an ST007 finding, high, and does not check the hidden elements after it. No ordinary document comes near that budget.
 
