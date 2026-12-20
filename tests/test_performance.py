@@ -246,3 +246,73 @@ def test_code_in_tables_lists_and_html_is_still_code():
     ]
     for text in quiet:
         assert scan_text("README.md", text) == [], text
+
+
+# --- Found in the second review ---
+
+LOOKS_LIKE_A_LIST = {
+    "a rule across the page": f"* * *\n    {TICK * 3}\n  {COMMENT}\n    {TICK * 3}\n",
+    "three plus signs": f"+ + +\n    {TICK * 3}\n  {COMMENT}\n    {TICK * 3}\n",
+    "a number after a paragraph": f"Some paragraph\n2. foo\n\n    {TICK * 3}\n   {COMMENT}\n    {TICK * 3}\n",
+    "a number with nothing after it": f"Version\n3. \n    {TICK * 3}\n   {COMMENT}\n    {TICK * 3}\n",
+    "a marker with five spaces after it": f"-     foo\n\n      {TICK * 3}\n     {COMMENT}\n      {TICK * 3}\n",
+    "a rule, then a fence that closes": f"* * *\n  {TICK * 3}\n  code\n{TICK * 3}\n{COMMENT}\n",
+    "a list item that opens a block of raw HTML": f"- <div>\n    {TICK * 3}\n  {COMMENT}\n    {TICK * 3}\n",
+}
+
+
+@pytest.mark.parametrize("name", LOOKS_LIKE_A_LIST, ids=list(LOOKS_LIKE_A_LIST))
+def test_a_line_that_only_looks_like_a_list_item_opens_no_fence(name):
+    """A fence indented by four spaces is code only inside a list item. micromark keeps the comment as a comment in each."""
+    assert [(f.rule, f.severity) for f in scan_text("README.md", LOOKS_LIKE_A_LIST[name])] == [("ST006", Severity.HIGH)]
+    assert [(f.rule, f.severity) for f in scan_text("CLAUDE.md", LOOKS_LIKE_A_LIST[name])] == [("ST006", Severity.CRITICAL)]
+
+
+def test_a_fence_in_a_real_list_item_is_still_code_after_the_second_review():
+    quiet = [
+        f"- item\n\n    {TICK * 3}\n    {COMMENT}\n    {TICK * 3}\n",
+        f"1. one\n2. two\n\n    {TICK * 3}\n    {COMMENT}\n    {TICK * 3}\n",
+        f"Text.\n\n2. two\n\n    {TICK * 3}\n    {COMMENT}\n    {TICK * 3}\n",
+        f"* * *\n{TICK * 3}\n{COMMENT}\n{TICK * 3}\n",
+        f"* * *\n  {TICK * 3}\n{COMMENT}\n  {TICK * 3}\n",
+    ]
+    for text in quiet:
+        assert scan_text("README.md", text) == [], text
+
+
+LINEAR = {
+    "closing brackets and opening parentheses": ("README.md", lambda n: "](" * (n // 2)),
+    "a code span, a link bracket and spaces": ("CLAUDE.md", lambda n: TICK + "[](" + " " * n),
+    "the same on many lines": ("README.md", lambda n: (TICK + "[](" + " " * 5000 + "\n") * (n // 5005)),
+    "link titles that never close": ("README.md", lambda n: '](a "' * (n // 5)),
+    "numbers that may start a list, each with a fence": ("README.md", lambda n: f"3. \n    {TICK * 3}\n" * (n // 12)),
+}
+
+
+@pytest.mark.parametrize("size", [100_000, 500_000, 2_000_000])
+@pytest.mark.parametrize("name", LINEAR, ids=list(LINEAR))
+def test_inputs_from_the_second_review_are_scanned_in_seconds(name, size):
+    """The first two took 54 and 48 seconds at 100 KB. scan_text is called with more than a file can hold, to show the growth."""
+    path, make = LINEAR[name]
+    start = time.perf_counter()
+    scan_text(path, make(size))
+    assert time.perf_counter() - start < LIMIT
+
+
+def test_link_titles_and_link_tails_are_found_as_before():
+    """Both patterns were rewritten so that no run of characters is read once for every start in it. They must agree with the old ones."""
+    import random
+    import re
+
+    from subtext.markup_rules import _LINK_TAIL, _link_titles
+
+    old_title = re.compile(r"\]\(\s*(?:<?[^)\s>]+>?\s+)?(?:\"([^\"]{12,})\"|'([^']{12,})')\s*\)")
+    old_tail = re.compile(r"\]\(\s*(?:<[^<>\n]*>|[^\s()<>]*)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
+    rnd = random.Random(11)
+    parts = ["](", "]", "(", ")", " ", "  ", "\n", "<", ">", '"', "'", "a", "x", '"twelve chars or more"', "'twelve chars or more'", "\t", TICK, "["]
+    for _ in range(20_000):
+        text = "".join(rnd.choice(parts) for _ in range(rnd.randrange(1, 14)))
+        assert list(_link_titles(text)) == [(m.start(), m.group(1) or m.group(2) or "") for m in old_title.finditer(text)], repr(text)
+        for at in range(len(text)):
+            old, new = old_tail.match(text, at), _LINK_TAIL.match(text, at)
+            assert (old and old.end()) == (new and new.end()), (text, at)

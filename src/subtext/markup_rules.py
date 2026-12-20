@@ -21,11 +21,16 @@ _INLINE_TAG = re.compile(
     r"<(?:[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*'|[^\s\"'=<>`]+))?)*\s*/?"
     r"|/[A-Za-z][A-Za-z0-9-]*\s*|[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>"
 )
-_LINK_TAIL = re.compile(r"\]\(\s*(?:<[^<>\n]*>|[^\s()<>]*)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
+# The spaces after "](" have one reader in each branch: before a destination, before a title with no destination, or alone.
+# Written with an optional destination and an optional title, a long run of spaces was tried in every split between them.
+_TITLE = r"(?:\"[^\"]*\"|'[^']*')"
+_LINK_TAIL = re.compile(rf"\]\((?:\s*(?:<[^<>\n]*>|[^\s()<>]+)(?:\s+{_TITLE})?\s*|\s+{_TITLE}\s*|\s*)\)")
 # The row of dashes under the header of a pipe table, such as | --- | :---: |. Leading spaces have one owner here.
 _TABLE_DASHES = re.compile(r"^\s*(?:\|\s*)?(?::?-+:?\s*\|\s*)+(?::?-+:?\s*)?$")
 _CELL_BAR = re.compile(r"(?<!\\)\|")
-_LIST_ITEM = re.compile(r"^( {0,3})(?:[-+*]|\d{1,9}[.)])( {1,4}|$)")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?= |$)( *)")
+# A line of three or more -, * or _ is a rule across the page and not a list item, with or without spaces between them.
+_RULE_LINE = re.compile(r"^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$")
 # A line that opens with one of these tags starts a block of raw HTML, which runs to the next blank line.
 _HTML_BLOCK = re.compile(
     r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl"
@@ -37,8 +42,14 @@ _REF_COMMENT = re.compile(
     r"^ {0,3}\[(?://|comment|#|_|\^?hidden|\s*)\]:\s*(?:#|<>|\S+)\s+(?:\((.*)\)|\"(.*)\"|'(.*)')\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
-# The destination is optional and cannot start with a space, so the pattern has one way to read the spaces before it.
-_LINK_TITLE = re.compile(r"\]\(\s*(?:<?[^)\s>]+>?\s+)?(?:\"([^\"]{12,})\"|'([^']{12,})')\s*\)")
+# A link title was one pattern, searched over the whole text:
+#   \]\(\s*(?:<?[^)\s>]+>?\s+)?(?:"([^"]{12,})"|'([^']{12,})')\s*\)
+# Its destination ran to the next space or bracket from every "](" in turn, so a long run of them was read once for each.
+# It is taken apart in _link_titles, which looks for the end of a destination once and keeps it for the starts before it.
+_LINK_OPEN = re.compile(r"\]\(\s*")
+_DEST_END = re.compile(r"[)\s>]")
+_TITLE_TEXT = re.compile(r"(?:\"([^\"]{12,})\"|'([^']{12,})')\s*\)")
+_TITLE_AFTER = re.compile(r"\s+(?:\"([^\"]{12,})\"|'([^']{12,})')\s*\)")
 ALT_LENGTH = 20  # image alt text shorter than this is not checked
 _HIDDEN_STYLE = re.compile(
     r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?\s*(?:;|$|!)"
@@ -269,17 +280,39 @@ def mask_code(text: str, inline: bool = True) -> str:
     Code is shown as written when Markdown is rendered, so nothing in it is hidden. What a
     renderer does not take for code must not be blanked out here: a fence that its list item
     ends, backticks in a block of raw HTML, backticks in two cells of a table.
+
+    A rule such as "* * *" is not a list item. Other lines may or may not be one: a number
+    after a paragraph, a marker with nothing after it or with a second marker after it.
+    Where one stands, the text is read twice, with the line as a list item and without, and
+    only what is code both times is blanked out. In doubt the text is live, and is checked.
     """
     lines = text.split("\n")
     rows = _table_rows(lines) if inline and "|" in text and "`" in text else None
+    loose, doubt = _mask_lines(lines, rows, inline, True)
+    if not doubt:
+        return "\n".join(loose)
+    strict, _ = _mask_lines(lines, rows, inline, False)
+    return "\n".join(a if a == b else "".join(c if c == d else e for c, d, e in zip(a, b, line))
+                     for a, b, line in zip(loose, strict, lines))
+
+
+def _mask_lines(lines: list[str], rows: list[bool] | None, inline: bool, trusting: bool) -> tuple[list[str], bool]:
+    """Mask each line. trusting says whether a line that only looks like a list item is taken for one.
+
+    Also returns whether there was such a line, so that the caller knows a second reading can differ.
+    """
     out: list[str] = []
     fence: str | None = None
     fence_item: int | None = None  # where the text of the list item starts, when the open fence is inside one
     item: int | None = None  # the same for the list item the current line is in
-    html = False
+    numbered = False  # whether that list item has a number
+    html = doubt = bare = False
+    html_item: int | None = None  # the same for the list item that an open block of raw HTML is in
+    blank = True  # whether the line before was empty
     for no, line in enumerate(lines):
         body = line.strip()
         indent = len(line) - len(line.lstrip(" "))
+        before, blank = blank, not body
         if fence is not None:
             if fence_item is not None and body and indent < fence_item:
                 fence = item = None  # the list item is over, and the fence in it. This line is text again.
@@ -290,14 +323,30 @@ def mask_code(text: str, inline: bool = True) -> str:
                 out.append(" " * len(line))
                 continue
         if html:
-            if body:
+            if body and (html_item is None or indent >= html_item):
                 out.append(line)
                 continue
             html = False
-        marker = _LIST_ITEM.match(line)
+        if bare and not body:
+            item = None  # a list item that starts with two empty lines is over
+        bare = False
+        marker = None if _RULE_LINE.match(line) else _LIST_ITEM.match(line)
         if marker:
-            item = marker.end() if marker.group(2) else marker.end() + 1
-        elif body and item is not None and indent < item:
+            rest = line[marker.end():]
+            # A number other than 1 starts a list only after an empty line or as the next item of a numbered list.
+            unsure = (not rest.strip() or bool(_LIST_ITEM.match(rest))
+                      or (marker.group(1) is not None and int(marker.group(1)) != 1 and not before
+                          and not (numbered and item is not None)))
+            doubt = doubt or unsure
+            if unsure and not trusting:
+                marker = None
+        if marker:
+            # Up to four spaces after the marker belong to it. With more, or with none, the text starts one column after it.
+            spaces = len(marker.group(2))
+            item = marker.end() if 1 <= spaces <= 4 and line[marker.end():].strip() else marker.end() - spaces + 1
+            numbered = marker.group(1) is not None
+            bare = not line[marker.end():].strip()
+        if not marker and body and item is not None and indent < item:
             item = None
         inside = item is not None and not marker and indent >= item
         m = _FENCE.match(line[item:] if inside else line)
@@ -305,8 +354,8 @@ def mask_code(text: str, inline: bool = True) -> str:
         if m and (m.group("mark")[0] == "~" or "`" not in m.string[m.end():]):
             fence, fence_item = m.group("mark"), item if inside else None
             out.append(" " * len(line))
-        elif _HTML_BLOCK.match(line):
-            html = True
+        elif _HTML_BLOCK.match(line[item:] if marker or inside else line):
+            html, html_item = True, item if marker or inside else None  # the block may open a list item or stand in one
             out.append(line)
         elif not inline or "`" not in line:
             out.append(line)
@@ -314,7 +363,7 @@ def mask_code(text: str, inline: bool = True) -> str:
             out.append("|".join(_mask_inline(cell) for cell in _CELL_BAR.split(line)))
         else:
             out.append(_mask_inline(line))
-    return "\n".join(out)
+    return out, doubt
 
 
 class _Lines:
@@ -350,6 +399,25 @@ def _image_alts(text: str) -> Iterator[tuple[int, str]]:
             yield pos, text[pos + 2:close]
         # Any "![" before this "]" would end at the same bracket, so the search goes on after it.
         pos = text.find("![", close + 1)
+
+
+def _link_titles(text: str) -> Iterator[tuple[int, str]]:
+    """(position, title) of each link whose title is twelve characters or longer."""
+    stop = done = -1  # stop is where the destination that is being read ends: the next space, ")" or ">"
+    for opened in _LINK_OPEN.finditer(text):
+        first = opened.end()
+        if opened.start() < done:
+            continue  # inside the title of the link before
+        if stop < first:
+            found = _DEST_END.search(text, first)
+            stop = found.start() if found else len(text)
+        m = None
+        if stop > first:
+            m = _TITLE_AFTER.match(text, stop + 1 if text.startswith(">", stop) else stop)
+        m = m or _TITLE_TEXT.match(text, first)
+        if m:
+            done = m.end()
+            yield opened.start(), m.group(1) or m.group(2) or ""
 
 
 def _hover_attribute(name: str) -> str:
@@ -522,7 +590,7 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
                              "Nothing in the file refers to this footnote, so most renderers do not show it.")
             if f:
                 findings.append(f)
-        hover = [(m.start(), m.group(1) or m.group(2) or "", "Link title") for m in _LINK_TITLE.finditer(uncommented)]
+        hover = [(pos, title, "Link title") for pos, title in _link_titles(uncommented)]
         hover += [(pos, alt, "Image alt text") for pos, alt in _image_alts(uncommented)]
         for pos, body, what in hover:
             found = cues(body)
