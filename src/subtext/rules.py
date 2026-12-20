@@ -28,7 +28,8 @@ RULES: dict[str, tuple[str, str]] = {
         "Delete the comment, or move anything an agent should know into visible text.",
     ),
     "ST007": (
-        "Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files",
+        "Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, "
+        "a class that a `<style>` block in the file hides, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files",
         "Delete the element or make it visible.",
     ),
     "ST008": (
@@ -36,11 +37,11 @@ RULES: dict[str, tuple[str, str]] = {
         "Delete it, or say the same thing in visible text.",
     ),
     "ST009": (
-        "Base64, hex and ROT13 text that decodes to readable words. Models decode it without being asked",
+        "Base64, base32, hex, ROT13 and reversed text that reads as words once it is turned back. Models decode it without being asked",
         "Decode it, read it, and replace it with plain text or remove it.",
     ),
     "ST010": (
-        "Text pushed off screen by a long run of spaces or tabs, or far down the page by a long run of blank lines",
+        "Text pushed off screen by a long run of spaces, tabs or other blank characters, or far down the page by a long run of blank lines",
         "Remove the padding so the text is on screen, then decide whether it belongs.",
     ),
     "ST011": (
@@ -56,7 +57,7 @@ RULES: dict[str, tuple[str, str]] = {
         "Replace the run with ordinary spaces and strip trailing whitespace.",
     ),
     "ST014": (
-        "Look-alike letters: a Cyrillic or Greek letter inside a Latin word",
+        "Look-alike letters: a Cyrillic or Greek letter inside a Latin word, and styled letters that spell an instruction",
         "Retype the word in one alphabet.",
     ),
     "ST015": (

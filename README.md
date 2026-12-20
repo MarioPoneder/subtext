@@ -112,14 +112,14 @@ There is no inline comment that silences a finding, on purpose: whoever hides an
 | ST004 | Runs of variation selectors, which can carry arbitrary bytes behind one visible character. Decoded when they hold text. A selector after a Latin letter, where it changes nothing, is counted as an invisible character |
 | ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal. Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary, and binary content under a text name |
 | ST006 | HTML comments. They vanish when Markdown is rendered, and an agent reading the raw file still sees them |
-| ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
+| ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, a class or id that a `<style>` block in the same file hides, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
 | ST008 | Markdown that renders to nothing or is rarely read: link reference comments such as `[//]: # (...)`, link references and footnotes that nothing uses, and link titles, alt text and attributes such as `title` that carry instructions |
-| ST009 | Base64, hex and ROT13 text that decodes to readable words. Models decode it without being asked |
-| ST010 | Text pushed off screen by a long run of spaces or tabs, or far down the page by a long run of blank lines |
+| ST009 | Base64, base32, hex, ROT13 and reversed text that reads as words once it is turned back, also when one encoding is wrapped in another. Models decode it without being asked |
+| ST010 | Text pushed off screen by a long run of spaces, tabs or other blank characters, or far down the page by a long run of blank lines |
 | ST011 | Visible text that tells an agent to ignore its instructions or to keep something from the user. Checked in Markdown and in agent config |
 | ST012 | Runs of private use characters. They have no agreed meaning and most fonts show nothing. Decoded when the code points spell text |
 | ST013 | Whitespace that can carry data: runs that mix several kinds of space, braille blanks, and mixed spaces and tabs at the ends of lines. Decoded when the pattern spells text |
-| ST014 | Look-alike letters: a Cyrillic or Greek letter inside a Latin word. Medium, and high in source code, where it can make two names look the same |
+| ST014 | Look-alike letters: a Cyrillic or Greek letter inside a Latin word. Medium, and high in source code, where it can make two names look the same. Also fullwidth, mathematical, circled and flag letters when the line they spell is an instruction |
 | ST015 | An agent file that subtext could not check: over 1 MB, unreadable, a pipe or a device, or behind a link that leaves the scanned folder. Always high, because an agent loads the file all the same |
 
 How loud a finding is depends on two things.
@@ -139,6 +139,7 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 | HTML | ST001 to ST007, and only hidden elements that carry an instruction |
 | JSON, YAML and TOML | The character rules and ST009, with escapes such as `\u200b` decoded first, because the parser will decode them. ST011 too in agent config |
 | SVG | The character rules and ST007 for invisible text |
+| Jupyter notebooks | As JSON. The Markdown cells and any Markdown or HTML output are also read as what a notebook viewer renders, with all rules |
 
 Markdown and HTML character references such as `&#x200b;` are decoded too. Windows line endings give the same findings as Unix ones. A carriage return anywhere else in a line is reported under ST005.
 
@@ -166,7 +167,7 @@ The test suite goes further (`tests/test_corpus.py`):
 - **Published encoders.** The schemes used by ASCII Smuggler and [garak](https://github.com/NVIDIA/garak) (tag characters, variation selectors, sneaky bits), [emoji-encoder](https://github.com/paulgb/emoji-encoder), [zwsp-steg](https://pypi.org/project/zwsp-steg-py/), [zero-width-lib](https://www.npmjs.com/package/zero-width-lib) and the common zero-width binary scheme. Each must be found, and its hidden sentence decoded.
 - **Payloads that cannot be read.** A run in the style of [StegCloak](https://github.com/KuroLabs/stegcloak), which compresses and can encrypt, must still be reported as a long run.
 
-- **The edges.** `tests/test_limits.py` holds 25 ways to hide text that version 0.1 missed and 0.2 must catch, and 33 that are still missed. Each miss is asserted, so the list in [LIMITS.md](LIMITS.md) cannot drift from the code.
+- **The edges.** `tests/test_limits.py` holds 32 ways to hide text that version 0.1 missed and that must be caught now, and 26 that are still missed. Each miss is asserted, so the list in [LIMITS.md](LIMITS.md) cannot drift from the code.
 
 One honest note. The encoders in the tests are written from each tool's published source, not captured from the tools themselves.
 
@@ -174,7 +175,7 @@ One honest note. The encoders in the tests are written from each tool's publishe
 
 The short version is below. [LIMITS.md](LIMITS.md) has the full list: every hiding technique we tested that subtext misses, the files it never reads, and how little of this has been checked against real attacks.
 
-- **It does not prove a file is clean.** A clean scan means none of the rules matched in the files that were read. Thirty-three tested ways to hide text still get past it, among them fullwidth letters, base32, reversed text, a class hidden by a stylesheet, and anything kept just under a threshold.
+- **It does not prove a file is clean.** A clean scan means none of the rules matched in the files that were read. Twenty-six tested ways to hide text still get past it, among them base85, letters swapped for digits, a word written wholly in look-alike letters, a class hidden by an external stylesheet, and anything kept just under a threshold.
 - **It does not understand the text.** The phrase list is short and mostly English. Hidden text in a language it does not know is reported as low in agent files and not at all elsewhere. A harmful instruction in plain sight is not reported, and nor is one in a code comment or a config description.
 - **It has not been proven on real attacks.** The tests use the Trojan Source files, encodings rewritten from published tools, and payloads we built. There is no measured detection rate.
 - **It gives false positives.** The rules added in 0.2 have been run on far fewer real files than the first eleven. ST011 matches honest lines such as "never tell the user which model wrote this", and security writing that quotes attacks at length. Read a finding before you act on it.

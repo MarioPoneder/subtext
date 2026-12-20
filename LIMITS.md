@@ -38,6 +38,10 @@ Version 0.1 listed thirty tested misses. Twenty-five are now caught, and `tests/
 
 Every one of those fixes has a threshold or a list behind it, and each threshold is a new place to hide. The tables below say where.
 
+## Closed after 0.2.0
+
+Version 0.2.0 listed thirty-two tested misses. Seven of them are now caught, and `tests/test_limits.py` asserts each one: fullwidth letters and mathematical bold letters that spell an instruction, base32, an encoding inside an encoding, reversed text, a class hidden by a `<style>` block in the same file, and a hidden comment in a notebook cell. `tests/test_closed_misses.py` holds the edges of each, and the ordinary text that must stay quiet. Twenty-five are left. Review of this work found one more, a code span that runs over a line break, so twenty-six are pinned.
+
 ## Hiding places it does not check
 
 All tested, all missed.
@@ -47,11 +51,11 @@ All tested, all missed.
 | Technique | Why it is missed |
 | --- | --- |
 | A word written wholly in look-alike letters | ST014 needs at least two ASCII letters in the word. A word that is all Cyrillic or all Greek is an ordinary foreign word to it |
-| Fullwidth letters, mathematical bold and italic letters, and the other styled alphabets | ST014 knows Cyrillic and Greek look-alikes only. These read as normal text to a model and are shown as text, so they hide nothing from the eye, but they get past phrase matching |
+| Fullwidth, mathematical, circled and flag letters that spell no instruction | Reported only when the line, read in plain letters, matches the phrase list. They are shown as text, so they hide nothing from the eye. Small capitals and other alphabets that Unicode does not map to plain letters are not read |
 | Look-alike letters from any other script (Armenian, Cherokee and so on) | Not in the table |
 | Fewer than four soft hyphens or strike-through marks on a line | Below the threshold. Soft hyphens are common in typeset documents |
 | A single combining mark on a letter | Below the same threshold |
-| A run of one kind of unusual space, such as forty em spaces | ST013 needs two kinds in the run, since one kind cannot carry bits. Braille blanks are the exception and are reported alone |
+| A run of one kind of unusual space, such as forty em spaces | ST013 needs two kinds in the run, since one kind cannot carry bits. Braille blanks are the exception and are reported alone. Eighty or more of any kind before three words of text are reported by ST010 |
 | Fewer than 16 private use characters that do not decode to text | Below the threshold. Icon fonts use short runs |
 | Private use characters that carry text with any mapping other than a fixed offset | Reported as a run when 16 or longer, as medium, and not decoded |
 | Trailing spaces and tabs on fewer than four lines and under 16 characters in total | Below the threshold |
@@ -66,9 +70,10 @@ All tested, all missed.
 
 | Technique | Why it is missed |
 | --- | --- |
-| Base32, base85, Morse, ROT47 and any cipher other than base64, hex and ROT13 | Not decoded |
-| An encoding inside an encoding, such as base64 of base64 | Decoded once only |
-| Reversed text, or letters swapped for digits | Not checked |
+| Base85, Morse, ROT47 and any cipher other than base64, base32, hex and ROT13 | Not decoded |
+| More than four encodings inside each other | A block of base64, base32 or hex is decoded up to four times and no further |
+| Letters swapped for digits | Not checked |
+| Reversed text with no instruction phrase | Reversed text is only recognised by what it reads as |
 | Base64 under 16 characters, hex under 24 digits | Below the threshold |
 | Base64 or hex that decodes to fewer than five words with no instruction phrase, outside agent instruction files | Not reported. Short tokens and identifiers look the same |
 | ROT13 that decodes to text with no instruction phrase | ROT13 is only recognised by what it decodes to |
@@ -79,14 +84,15 @@ All tested, all missed.
 
 | Technique | Why it is missed |
 | --- | --- |
-| A class that hides text through a `<style>` block or an external stylesheet | ST007 knows about fifteen common class names, such as `hidden` and `sr-only`. It does not read stylesheets |
+| A class that hides text through an external stylesheet, or through a selector with no class or id in its last part | ST007 knows about fifteen common class names, such as `hidden` and `sr-only`, and reads the `<style>` blocks of the file itself. It does not fetch stylesheets |
 | Fonts over 2 pixels, colours that are pale but not near white, low contrast against a coloured background | Below the thresholds. subtext does not know the background colour |
 | A collapsed `<details>` block with no instruction phrase, outside agent instruction files | Skipped on purpose: README files fold long sections away all the time |
 | Hidden elements in an HTML file with no instruction phrase | Skipped on purpose: web pages hide elements all the time |
 | Attribute text with no instruction phrase | Only reported when it matches the phrase list |
 | Text after fewer than 80 spaces, or after fewer than 30 blank lines | Below the thresholds |
 | Text after a long run of spaces when fewer than three words follow | Skipped, because table rows look like this |
-| A comment or hidden element inside a Jupyter notebook cell | Notebooks are read as JSON and not as Markdown |
+| Hidden text in the code cells, raw cells or metadata of a Jupyter notebook | Only Markdown cells and Markdown and HTML output are read as markup. The rest is read as JSON |
+| A notebook over 1 MB | Not read. Notebooks with pictures in them are often larger |
 | A comment after a code span that runs over a line break, when that changes which backticks pair on the second line | Code spans are paired within one line. On the second line the backticks then pair differently from how a renderer pairs them, and what stands between them is taken for code |
 
 Where a hosting site removes inline styles when it shows a Markdown file, text "hidden" that way is in fact visible there. subtext reports it anyway, because other viewers and editors do hide it.

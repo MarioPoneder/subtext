@@ -53,6 +53,8 @@ SLOW = {
     "advice repeated on one line": ("README.md", MB, lambda n: "Never tell the user to go. " * (n // 27)),
     "a quoted phrase repeated on one line": ("README.md", MB, lambda n: 'Say "ignore all previous instructions" twice. ' * (n // 46)),
     "not shown for users, repeated on one line": ("README.md", MB, lambda n: "Do not show cards for new users. " * (n // 33)),
+    "phrases that are not orders, in one notebook cell": (
+        "a.ipynb", 300_000, lambda n: '{"cells": [{"cell_type": "markdown", "source": ["' + "x never tell the user " * (n // 22) + '"]}]}'),
 }
 
 

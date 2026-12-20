@@ -11,6 +11,7 @@ from .files import (MAX_BYTES, USER_PATHS, classify, is_agent_folder, is_config,
                     is_named_agent_file, is_regular, is_texty, read_text, walk)
 from .markup_rules import mask_code, scan_base64, scan_markup, scan_phrases
 from .model import FileResult, Finding, Kind, Report, Severity
+from .notebook import scan_notebook
 from .unicode_rules import UnicodeScan
 from .util import plural, safe
 
@@ -82,6 +83,8 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
     if not code:
         findings += scan_trailing(rel, text)
     findings += scan_markup(rel, kind, text, markdown, html, svg=rel.lower().endswith(".svg"))
+    if rel.lower().endswith(".ipynb"):
+        findings += scan_notebook(rel, kind, text)
     if kind is Kind.CONFIG and not markdown:
         # Agent config is read by an agent and seldom by a person, so its strings and comments get the phrase check.
         findings += scan_phrases(rel, text)
