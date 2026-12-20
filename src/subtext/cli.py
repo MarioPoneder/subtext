@@ -15,7 +15,7 @@ from .report import render_markdown, render_text
 from .reveal import reveal
 from .rules import RULES
 from .scan import run, scan_text
-from .util import safe
+from .util import no_command, safe
 
 
 def _open_streams() -> None:
@@ -38,6 +38,11 @@ def _open_streams() -> None:
                 reconfigure(errors="backslashreplace")
         except (ValueError, OSError):
             pass
+
+
+def _shown(message: str) -> str:
+    """A message with a name from the command line in it, safe to print to a terminal and to a CI log."""
+    return no_command(safe(message))
 
 
 def _text(data: bytes) -> str:
@@ -102,14 +107,14 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 text = _text(Path(args.file).read_bytes())
             except OSError as exc:
-                parser.error(f"cannot read {safe(args.file)}: {exc.strerror or type(exc).__name__}")
+                parser.error(_shown(f"cannot read {args.file}: {exc.strerror or type(exc).__name__}"))
         sys.stdout.write(reveal(text))
         return 0
 
     ignore = {r.upper() for r in args.ignore}
     unknown = ignore - set(RULES)
     if unknown:
-        parser.error(f"unknown rule: {safe(', '.join(sorted(unknown)))}")
+        parser.error(_shown(f"unknown rule: {', '.join(sorted(unknown))}"))
 
     if args.paths == ["-"]:
         name = args.as_name or "stdin.md"
@@ -119,21 +124,35 @@ def main(argv: list[str] | None = None) -> int:
             report.files.append(FileResult(name, classify(name), findings))
     else:
         roots = [Path(p) for p in args.paths]
-        missing = [str(p) for p in roots if not p.exists()]
+        missing, closed = [], []
+        for p in roots:
+            try:
+                os.stat(p)
+            except (FileNotFoundError, NotADirectoryError):
+                missing.append(str(p))
+            except OSError as exc:
+                closed.append(f"{p}: {exc.strerror or type(exc).__name__}")
         if missing:
-            parser.error(f"no such file or folder: {safe(', '.join(missing))}")
+            parser.error(_shown(f"no such file or folder: {', '.join(missing)}"))
+        if closed:
+            parser.error(_shown(f"cannot read {', '.join(closed)}"))
         report = run(roots, excludes=args.exclude, ignore=ignore, include_all=args.all, user=args.user, home=args.home)
 
     if args.format == "json":
-        text = json.dumps(report.to_dict(), indent=2, ensure_ascii=True) + "\n"
+        # "##[" is spelled so that no line of the report is a command to a CI log reader. It reads back the same.
+        text = json.dumps(report.to_dict(), indent=2, ensure_ascii=True).replace("##[", "#\\u0023[") + "\n"
     elif args.format == "md" or args.verbose:
         text = render_markdown(report)
     else:
         text = render_text(report)
     if args.output:
         # Always UTF-8 with LF, whatever the platform, so a report is the same file everywhere.
-        args.output.write_text(text, encoding="utf-8", errors="backslashreplace", newline="\n")
-        print(f"Wrote {safe(str(args.output))} ({len(report.findings)} findings)", file=sys.stderr)
+        try:
+            args.output.write_text(text, encoding="utf-8", errors="backslashreplace", newline="\n")
+        except OSError as exc:
+            print(_shown(f"subtext: cannot write {args.output}: {exc.strerror or type(exc).__name__}"), file=sys.stderr)
+            return 2
+        print(_shown(f"Wrote {args.output} ({len(report.findings)} findings)"), file=sys.stderr)
     else:
         sys.stdout.write(text)
 

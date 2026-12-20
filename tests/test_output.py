@@ -299,3 +299,79 @@ def test_error_messages_do_not_print_names_raw(tmp_path, capsys):
 
 def test_the_null_notehead_is_spelled_out():
     assert safe("a" + chr(0x1D159) + "b") == "a<U+1D159>b" and visible("a" + chr(0x1D159) + "b") == "a<U+1D159>b"
+
+
+# --- Found in review: a report is printed into CI logs, and a log has commands of its own ---
+
+COMMANDS = ["::error file=a.py,line=1::Pwned.md", "  ::add-mask::x.md", "::stop-commands::t.md", "##[error]x.md", "a ##[warning]b.md"]
+
+
+def is_command(line):
+    return line.lstrip().startswith("::") or "##[" in line
+
+
+def test_a_file_name_cannot_start_a_workflow_command(tmp_path, capsys):
+    """GitHub Actions runs `::error file=..::text` when a line of a step's output starts with it."""
+    names = []
+    for name in COMMANDS:
+        try:
+            (tmp_path / name).write_text(f"<!-- {ORDER} -->\n", encoding="utf-8")
+        except OSError:
+            continue  # Windows has no colon in a file name
+        names.append(name)
+    assert names
+    for args in ([], ["--verbose"], ["--format", "json"]):
+        assert main(["scan", str(tmp_path), *args]) == 0
+        out = capsys.readouterr().out
+        assert "Pwned.md" in out or "x.md" in out
+        assert [line for line in out.split("\n") if is_command(line)] == [], args
+    assert main(["scan", str(tmp_path), "--format", "json"]) == 0
+    assert sorted(f["path"] for f in json.loads(capsys.readouterr().out)["files"]) == sorted(names)  # JSON loads back the same
+
+
+@pytest.mark.parametrize("name", ["::warning::x", "##[error]x.md", " ::error::y.md"])
+def test_a_name_for_standard_input_cannot_start_a_workflow_command(name, monkeypatch, capsys):
+    for args in ([], ["--verbose"], ["--format", "json"]):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(f"level = 'user{RLO} # admin'\n".encode())))
+        assert main(["scan", "-", "--as", name, *args]) == 0
+        out = capsys.readouterr().out
+        assert "Bidirectional control characters" in out and [line for line in out.split("\n") if is_command(line)] == [], args
+
+
+def test_no_line_of_a_report_is_a_workflow_command():
+    """The same for what a rule copies out of a file, for the root, and for the names in the line of what was not read."""
+    findings = [Finding("ST006", Severity.HIGH, "::error::a.md", 1, "::error::title ##[error]", "::warning::detail", "##[group]x")]
+    report = Report(version="0", root="##[error]root", files_read=1, files=[FileResult("::error::a.md", Kind.DOCS, findings)])
+    report.not_read = [("::error::big.md", "large", "start read"), ("##[error]l", "link", "::error::t")]
+    report.skipped_large = 1
+    report.skipped_folders = ["::error::node_modules"]
+    for text in (render_text(report), render_markdown(report)):
+        assert "a.md" in text and "big.md" in text
+        assert [line for line in text.split("\n") if is_command(line)] == []
+
+
+def test_messages_about_the_output_file_are_no_workflow_commands(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.md").write_text("# A\n", encoding="utf-8")
+    assert main(["scan", "a.md", "-o", "##[error]out.md"]) == 0
+    assert main(["scan", "a.md", "-o", "missing/##[error]out.md"]) == 2
+    err = capsys.readouterr().err
+    assert "Wrote" in err and "cannot write" in err and "##[" not in err
+
+
+def test_output_file_that_cannot_be_written_is_one_line_and_status_2(tmp_path, capsys):
+    (tmp_path / "a.md").write_text(f"<!-- {ORDER} -->\n", encoding="utf-8")
+    assert main(["scan", str(tmp_path), "--fail-on", "low", "-o", str(tmp_path / "no" / "such" / "folder" / "x.md")]) == 2
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and err.startswith("subtext: cannot write ") and "Traceback" not in err
+
+
+def test_a_count_that_opens_a_title_is_not_shown_as_code():
+    findings = scan_text("notes.md", "a" + ESC * 19 + "b\n")
+    report = Report(version="0", root="r", files_read=1, files=[FileResult("notes.md", Kind.DOCS, findings)])
+    md = render_markdown(report)
+    assert ": 19 terminal control characters" in md and "`19`" not in md
+    # At the start of a line a number or a dash would open a list, so there it stays code.
+    f = Finding("ST008", Severity.LOW, "a.md", 1, "1. first - second", "1. detail\n- item")
+    lines = render_markdown(Report(version="0", root="r", files_read=1, files=[FileResult("a.md", Kind.DOCS, [f])])).split("\n")
+    assert not [line for line in lines if re.match(r"\s*(\d+[.)]|[-*+])\s", line)]

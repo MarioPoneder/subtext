@@ -72,6 +72,21 @@ def safe(text: str) -> str:
     return "".join(ch if _printable(ch) else spell(ch) for ch in text)
 
 
+def no_command(line: str) -> str:
+    """Keep a line of a report from being a command to whatever reads the log it is printed to.
+
+    GitHub Actions runs a line of a step's output that starts with `::name::`, after any
+    spaces, and one that has `##[name]` in it. A file can be called `::error::x.md`, and a
+    title can copy `##[error]` out of a file. The second character of such a start is
+    spelled out, as an invisible character would be, and the rest is left as it is.
+    """
+    line = line.replace("##[", "#" + spell("#") + "[")
+    start = len(line) - len(line.lstrip())
+    if line.startswith("::", start):
+        line = line[:start] + ":" + spell(":") + line[start + 2:]
+    return line
+
+
 def visible(text: str, limit: int = 100) -> str:
     """Make text safe to print: nothing invisible survives, and it stays on one line.
 

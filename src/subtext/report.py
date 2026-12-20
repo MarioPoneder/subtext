@@ -12,7 +12,7 @@ import re
 
 from .model import Kind, Report, Severity
 from .rules import RULES
-from .util import plural, safe
+from .util import no_command, plural, safe
 
 TOP = 3  # findings shown per file in the short summary
 
@@ -45,6 +45,9 @@ def _skipped(report: Report, name=safe) -> str:
         parts.append(f"{report.skipped_large} over 1 MB" + named("large"))
     if report.skipped_unreadable:
         parts.append(f"{report.skipped_unreadable} unreadable" + named("unreadable"))
+    if count("special"):
+        parts.append(f"{count('special')} that {'is' if count('special') == 1 else 'are'} a pipe or a device"
+                     + named("special"))
     if count("failed"):
         parts.append(f"{count('failed')} that subtext failed on" + named("failed"))
     if count("link"):
@@ -91,7 +94,7 @@ def render_text(report: Report) -> str:
     if report.errors:
         lines.append("")
         lines.append(_incomplete(report))
-    return "\n".join(lines) + "\n"
+    return "\n".join(no_command(line) for line in lines) + "\n"
 
 
 def _code(s: str) -> str:
@@ -107,19 +110,20 @@ _WORD = re.compile(r"[A-Za-z0-9'(),;-]*[A-Za-z0-9'()][.,:;!?]*")
 _OPENS_BLOCK = re.compile(r"[-\d]")
 
 
-def _plain(s: str) -> str:
+def _plain(s: str, opens: bool = True) -> str:
     """Prose for a Markdown line. Every word that is not a plain word goes into a code span.
 
     Titles and details are sentences with pieces of the scanned file in them: a style value, an
     attribute name, the target of a link. Escaping markup characters does not stop a renderer
     from turning a bare address into a link, so such a piece is shown as code and nothing in it
-    is rendered. A sentence of ordinary words comes out as it went in.
+    is rendered. A sentence of ordinary words comes out as it went in. A number or a dash that
+    opens a line would start a list, so there it is code as well: opens says the text starts a line.
     """
     words = safe(s).split(" ")
     out: list[str] = []
     odd: list[str] = []
     for i, word in enumerate(words + [""]):
-        plain = bool(_WORD.fullmatch(word)) and not (i == 0 and _OPENS_BLOCK.match(word))
+        plain = bool(_WORD.fullmatch(word)) and not (opens and i == 0 and _OPENS_BLOCK.match(word))
         if (plain or i == len(words)) and odd:
             out.append(_code(" ".join(odd)))
             odd = []
@@ -144,7 +148,7 @@ def render_markdown(report: Report) -> str:
     for fr in report.files:
         out += [f"## {_code(fr.path)}", "", f"Read as: {fr.kind.value}.", ""]
         for f in fr.findings:
-            out.append(f"### {f.severity.value.upper()} {f.rule} line {f.where}: {_plain(f.title)}")
+            out.append(f"### {f.severity.value.upper()} {f.rule} line {f.where}: {_plain(f.title, opens=False)}")
             out.append("")
             if f.excerpt:
                 out += [f"Hidden text, shown here as plain characters: {_code(f.excerpt)}", ""]
@@ -156,4 +160,4 @@ def render_markdown(report: Report) -> str:
         out += ["## Rules in this report", "", "| Rule | What it flags |", "| --- | --- |"]
         out += [f"| {r} | {RULES[r][0]} |" for r in used]
         out.append("")
-    return "\n".join(out)
+    return "\n".join(no_command(line) for line in out)
