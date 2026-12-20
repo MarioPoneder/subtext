@@ -246,9 +246,11 @@ def is_named_agent_file(rel: str) -> bool:
     name = rel.lower().rsplit("/", 1)[-1]
     if name in _LONG_BY_DESIGN:
         return False
+    kind = classify(rel)
+    if name in _TOP_NAMES or name in _PLACED_NAMES:
+        return kind is Kind.INSTRUCTIONS  # review.md is such a file at the top of the scan and not in docs/
     if classify(name) in (Kind.INSTRUCTIONS, Kind.CONFIG):
         return True
-    kind = classify(rel)
     if kind is Kind.INSTRUCTIONS:
         return in_agent_folder(rel)
     return kind is Kind.CONFIG and name in _SETTINGS_NAMES

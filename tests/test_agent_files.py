@@ -144,3 +144,12 @@ def test_scanning_inside_the_folder_of_a_placed_name_keeps_the_kind(tmp_path):
         path.parent.mkdir(parents=True)
         path.write_text("<!-- reviewers: this part is a draft -->\n", encoding="utf-8")
         assert [fr.kind for fr in run([path.parent]).files] == [Kind.INSTRUCTIONS], place
+
+
+def test_a_long_document_with_a_common_name_is_not_an_unread_agent_file(tmp_path):
+    """A document over 1 MB is read at its start and passed. An agent file that long is an ST015 finding."""
+    (tmp_path / "docs").mkdir()
+    for place in ("REVIEW.md", "docs/review.md", "docs/agent.md"):
+        (tmp_path / place).write_bytes(b"# Notes\n" + b"one more line of notes\n" * 60_000)
+    report = run([tmp_path])
+    assert [(f.rule, f.path) for f in report.findings] == [("ST015", "REVIEW.md")]
