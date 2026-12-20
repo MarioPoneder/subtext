@@ -62,6 +62,16 @@ def main(argv: list[str] | None = None) -> int:
     scan = sub.add_parser("scan", help="scan files and folders and print a report")
     scan.add_argument("paths", nargs="*", default=["."],
                       help="files or folders to scan (default: current folder). Use - to read standard input")
+    scan.add_argument("--files-from", metavar="FILE",
+                      help="scan the files named in FILE, separated by NUL bytes, such as the output of "
+                           "`git diff --name-only --diff-filter=ACMR -z`. Use - for standard input. Write the list with -z: "
+                           "without it git puts a name with a line break or an unusual character in quotation marks, and "
+                           "such a name is not found. A list without a NUL byte is read as one name to a line. The names "
+                           "are relative to the current folder, and one outside it is not read. A name that does not "
+                           "exist counts as not read (status 2) unless --missing-ok is given")
+    scan.add_argument("--missing-ok", action="store_true",
+                      help="with --files-from: the list also names files the change deleted, so pass over a name that does "
+                           "not exist. A name in quotation marks is still counted as not read")
     scan.add_argument("--user", action="store_true",
                       help="also scan the agent instruction files in your home folder (skills, commands, plugins, rules)")
     scan.add_argument("--home", type=Path, help="home folder used by --user (default: yours)")
@@ -72,8 +82,9 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--as", dest="as_name", metavar="NAME",
                       help="with -, treat standard input as a file with this name, such as CLAUDE.md")
     scan.add_argument("-v", "--verbose", action="store_true", help="full report with details and fixes (Markdown)")
-    scan.add_argument("--format", choices=["text", "md", "json"], default="text",
-                      help="text: short summary (default); md: full Markdown report; json: everything")
+    scan.add_argument("--format", choices=["text", "md", "json", "sarif"], default="text",
+                      help="text: short summary (default); md: full Markdown report; json: everything; "
+                           "sarif: SARIF 2.1.0 for GitHub code scanning")
     scan.add_argument("-o", "--output", type=Path, help="write the report to a file")
     scan.add_argument("--fail-on", choices=[s.value for s in Severity],
                       help="exit with status 1 if any finding is at or above this severity (for CI). "
@@ -116,7 +127,25 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         parser.error(_shown(f"unknown rule: {', '.join(sorted(unknown))}"))
 
-    if args.paths == ["-"]:
+    if args.files_from and args.paths != ["."]:
+        parser.error("give either paths or --files-from, not both")
+    if args.missing_ok and not args.files_from:
+        parser.error("--missing-ok is for a list given with --files-from")
+    # After "--" every argument is a file name, and so is "-": pre-commit hands over a file of that name like any other.
+    given = list(sys.argv[1:] if argv is None else argv)
+    named = "--" in given and given[given.index("--") + 1:] == ["-"]
+    if args.files_from:
+        try:
+            data = sys.stdin.buffer.read() if args.files_from == "-" else Path(args.files_from).read_bytes()
+        except OSError as exc:
+            parser.error(f"cannot read {safe(args.files_from)}: {exc.strerror or type(exc).__name__}")
+        # `git diff -z` ends every name with a NUL byte, because a name can hold a line break. A list with a NUL
+        # byte in it is split there and nowhere else. A list without one has a name to a line.
+        names = data.split(b"\0") if b"\0" in data else [name.rstrip(b"\r") for name in data.split(b"\n")]
+        listed = [os.fsdecode(name) for name in names]
+        report = run([Path(name) for name in listed if name.strip()], excludes=args.exclude, ignore=ignore,
+                     include_all=args.all, user=args.user, home=args.home, listed=True, missing_ok=args.missing_ok)
+    elif args.paths == ["-"] and not named:
         name = args.as_name or "stdin.md"
         findings = [f for f in scan_text(name, _stdin()) if f.rule not in ignore]
         report = Report(version=__version__, root="standard input", files_read=1)
@@ -141,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.format == "json":
         # "##[" is spelled so that no line of the report is a command to a CI log reader. It reads back the same.
         text = json.dumps(report.to_dict(), indent=2, ensure_ascii=True).replace("##[", "#\\u0023[") + "\n"
+    elif args.format == "sarif":
+        from .sarif import render_sarif
+
+        text = json.dumps(render_sarif(report), indent=2, ensure_ascii=True).replace("##[", "#\\u0023[") + "\n"
     elif args.format == "md" or args.verbose:
         text = render_markdown(report)
     else:

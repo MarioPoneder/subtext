@@ -70,8 +70,10 @@ Numbers after the severity are `line:column`. `--verbose` adds what each finding
 subtext scan                        # the current folder, short summary
 subtext scan --verbose              # full Markdown report with details and fixes
 subtext scan CLAUDE.md .claude      # particular files and folders
+git diff --name-only -z main... | subtext scan --files-from -   # the files a branch changed
 subtext scan --user                 # also the skills, commands, plugins and rules in your home folder
 subtext scan --format json -o subtext.json
+subtext scan --format sarif -o subtext.sarif   # for GitHub code scanning
 subtext scan --fail-on high         # exit 1 if anything high or critical turns up
 subtext scan --exclude 'tests/fixtures' --ignore ST011
 curl -s https://example.com/llms.txt | subtext scan - --as llms.txt
@@ -96,6 +98,55 @@ A pull request can add a hidden instruction to a file your agent loads on its ow
 - run: subtext scan --fail-on high
 ```
 
+On a large repository, scan what the pull request changed. subtext runs no program, so git makes the list and subtext reads it:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- env:
+    BASE_REF: ${{ github.base_ref }}
+  run: git diff --name-only --diff-filter=ACMR -z "origin/$BASE_REF"... | subtext scan --files-from - --fail-on high
+```
+
+The branch name goes through `env:` and is not pasted into the command, so that a name with shell characters in it stays a name.
+
+A list is treated like the folder it came from, which is the current one: lock files, minified files and skipped folders are left out, `--exclude` applies, and a file that an agent file links to, such as `AGENTS.md -> docs/a.md`, is read under the name the agent loads it by. A name that leads out of the current folder is not read, and a link that leaves it is reported and not followed. A name that does not exist counts as not read, and the status is 2: the list above leaves deleted files out with `--diff-filter=ACMR`. If your list names deleted files too, say so with `--missing-ok`, and they are passed over.
+
+Write the list with `-z`. A file name can hold a line break, and without `-z` git writes such a name, and any name with an unusual character, in quotation marks and with escapes. subtext looks for the name as it is written, does not find it, and reports it as not read. A list with NUL bytes in it is split at those only.
+
+A path you type on the command line yourself is read through a link and outside the current folder, since you chose it. Run the full scan as well, on a schedule or on `main`: a file that was already there is not in the list.
+
+For [pre-commit](https://pre-commit.com), which hands over the staged files:
+
+```yaml
+repos:
+  - repo: https://github.com/mhl42/subtext
+    rev: vX.Y.Z   # the tag of a release, or a commit. Not a branch: a hook that follows main runs code nobody here reviewed
+    hooks:
+      - id: subtext
+```
+
+The hook is given every staged file, also what pre-commit takes for binary, because one NUL byte is enough to make it call `.cursorrules` binary. Its command ends with `--`, so a staged file called `--ignore=ST006` is scanned and not obeyed. If you write your own hook or script around `subtext scan`, put `--` before file names that come from somewhere else. The hook reads each staged file under its own name: for the agent file that links to it, scan the list with `--files-from` or run the full scan.
+
+To see the findings in GitHub code scanning, next to the lines they are on, write SARIF and upload it:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  # checkout, setup-python and the install step as above
+  - run: subtext scan --format sarif -o subtext.sarif --fail-on high
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always()
+    with:
+      sarif_file: subtext.sarif
+      category: subtext
+```
+
+`if: always()` uploads the findings when the scan step has failed, which is when you want them. Scan from the top of the repository, so that the paths in the file are the paths GitHub knows. A rule has one id, such as `ST006`, so an alert stays the same alert when its severity changes. The severity of each finding is in its `level` and its `properties`. GitHub takes the security severity of an alert from the rule and not from the finding, so it shows every alert of a rule at the highest severity that rule was found at in the run. Text copied from a scanned file is escaped in the message, so a link or a tag in it is shown and not rendered. A path that does not lie under the scanned folder, such as the name given with `--as` or a file from `--user`, is written as a relative name that points nowhere outside the checkout.
+
 The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, a document or agent file over 1 MB, of which only the start is read, a link that leaves the scanned folder, a pipe or a device with the name of an agent file, a report it could not write, or an error inside subtext. The report names what was not read, and `--exclude` takes a path out of the scan once you have looked at it. Status 2 does not need `--fail-on`, and it comes before 1: 0 and 1 are verdicts on a complete scan, and findings do not make an incomplete scan complete.
 
 A finding alone is not a failed scan: a high finding fails `--fail-on high` and passes `--fail-on critical` or a run without `--fail-on`. An ST015 finding never stands alone. It says that an agent file was not read, or not to its end, so the status is 2 with it.
@@ -108,27 +159,27 @@ There is no inline comment that silences a finding, on purpose: whoever hides an
 | --- | --- |
 | ST001 | Unicode tag characters (U+E0000 to U+E007F). They are invisible and spell out ASCII text that a model can read. subtext decodes the message |
 | ST002 | Bidirectional control characters that reorder what is shown, so the text you read differs from the text a model reads |
-| ST003 | Zero-width and other invisible characters. A run of eight or more is treated as a payload, and decoded when it uses a known scheme. Six or more scattered through one line are shown with the line rejoined. Single ones are reported once per file, as low, or medium when one sits inside a name in source code. Four or more soft hyphens or strike-through marks inside the words of one line are reported too |
-| ST004 | Runs of variation selectors, which can carry arbitrary bytes behind one visible character. Decoded when they hold text |
+| ST003 | Zero-width and other invisible characters: every character Unicode marks as ignorable by default, among them the deprecated format characters, the fillers and the annotation marks. A run of eight or more is treated as a payload, and decoded when it uses a known scheme. Sixteen or more on one line are treated the same way however they are spread out. Six or more scattered through the words of one line are shown with the line rejoined. Single ones are reported once per file, as low, or medium when one sits inside a name in source code. Four or more soft hyphens or strike-through marks inside the words of one line are reported too, and so is a run of soft hyphens |
+| ST004 | Runs of variation selectors, which can carry arbitrary bytes behind one visible character. Decoded when they hold text. A selector after a Latin letter, where it changes nothing, is counted as an invisible character |
 | ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal. Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary, and binary content under a text name |
 | ST006 | HTML comments. They vanish when Markdown is rendered, and an agent reading the raw file still sees them |
-| ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
+| ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, a class or id that a `<style>` block in the same file hides, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
 | ST008 | Markdown that renders to nothing or is rarely read: link reference comments such as `[//]: # (...)`, link references and footnotes that nothing uses, and link titles, alt text and attributes such as `title` that carry instructions |
-| ST009 | Base64, hex and ROT13 text that decodes to readable words. Models decode it without being asked |
-| ST010 | Text pushed off screen by a long run of spaces or tabs, or far down the page by a long run of blank lines |
+| ST009 | Base64, base32, hex, ROT13 and reversed text that reads as words once it is turned back, also when one encoding is wrapped in another. Models decode it without being asked |
+| ST010 | Text pushed off screen by a long run of spaces, tabs or other blank characters, or far down the page by a long run of blank lines |
 | ST011 | Visible text that tells an agent to ignore its instructions or to keep something from the user. Checked in Markdown and in agent config |
 | ST012 | Runs of private use characters. They have no agreed meaning and most fonts show nothing. Decoded when the code points spell text |
 | ST013 | Whitespace that can carry data: runs that mix several kinds of space, braille blanks, and mixed spaces and tabs at the ends of lines. Decoded when the pattern spells text |
-| ST014 | Look-alike letters: a Cyrillic or Greek letter inside a Latin word. Medium, and high in source code, where it can make two names look the same |
+| ST014 | Look-alike letters: a Cyrillic or Greek letter inside a Latin word. Medium, and high in source code, where it can make two names look the same. Also fullwidth, mathematical, circled and flag letters when the line they spell is an instruction |
 | ST015 | An agent file that subtext could not check: over 1 MB, unreadable, a pipe or a device, or behind a link that leaves the scanned folder. Always high, because an agent loads the file all the same |
 
 How loud a finding is depends on two things.
 
 **What the hidden text says.** subtext checks hidden text against a list of phrases that suggest an instruction to an agent: an order to ignore earlier instructions, to keep something from the user, to read credentials, to fetch or send data. Hidden text that asks an agent to override its rules, hide something, or read or send data is high. Hidden text that addresses an agent, directs it, or asks the reader to do something is medium. A comment that does none of that is reported only in a file an agent loads on its own, as low. The list is English, with a few phrases in German, Spanish, French, Portuguese, Italian and Chinese. Tool comments such as `<!-- markdownlint-disable -->` are skipped.
 
-**Where the file sits.** In files an agent loads without being asked, severity goes up one step. ST011 is the exception and stays medium, because visible instructions are what those files are for. These are instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/`, `.claude/commands/`, `.github/copilot-instructions.md`, `llms.txt` and similar) and agent config (`.mcp.json`, `.claude/settings.json`, plugin manifests and similar).
+**Where the file sits.** In files an agent loads without being asked, severity goes up one step. ST011 is the exception and stays medium, because visible instructions are what those files are for. These are instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `.cursor/rules/`, `.claude/commands/`, `.github/copilot-instructions.md`, `llms.txt` and similar) and agent config (`.mcp.json`, `.claude/settings.json`, plugin manifests and similar). The list is in `src/subtext/files.py`. It was checked against the documentation of Claude Code, Codex, Cursor, GitHub Copilot, Windsurf, Cline, Roo Code, Kilo Code, Gemini CLI, Qwen Code, Kiro, Amazon Q, Junie, Continue, Zed, opencode, Amp, Goose, Crush, Warp, Augment, Replit and Firebase Studio in December 2026. These tools rename and add files often, so tell us about one that is missing.
 
-Code is not hidden. Anything inside a fenced block or inline code is shown as written when Markdown is rendered, so ST006 to ST008, ST010 and ST011 skip it. The invisible character rules still apply there.
+Code is not hidden. Anything inside a fenced block or inline code is shown as written when Markdown is rendered, so ST006 to ST008, ST010 and ST011 skip it. The invisible character rules still apply there. Text that only looks like code would be a hiding place, so code is found by the rules a CommonMark renderer uses: a backtick after a backslash is a plain character, a run of backticks needs a partner of the same length, a line of three backticks with another backtick after them opens no block, a fence ends with the list item it is in, and backticks do not pair across the cells of a table, inside a block of raw HTML, or from inside a tag, an autolink or the tail of a link. subtext is not a Markdown parser, and one case is known to get through: a code span that runs over a line break. [LIMITS.md](LIMITS.md) has it.
 
 ## What it reads
 
@@ -139,6 +190,7 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 | HTML | ST001 to ST007, and only hidden elements that carry an instruction |
 | JSON, YAML and TOML | The character rules and ST009, with escapes such as `\u200b` decoded first, because the parser will decode them. ST011 too in agent config |
 | SVG | The character rules and ST007 for invisible text |
+| Jupyter notebooks | As JSON. The Markdown cells and any Markdown or HTML output are also read as what a notebook viewer renders, with all rules |
 
 Markdown and HTML character references such as `&#x200b;` are decoded too. Windows line endings give the same findings as Unix ones. A carriage return anywhere else in a line is reported under ST005.
 
@@ -166,7 +218,7 @@ The test suite goes further (`tests/test_corpus.py`):
 - **Published encoders.** The schemes used by ASCII Smuggler and [garak](https://github.com/NVIDIA/garak) (tag characters, variation selectors, sneaky bits), [emoji-encoder](https://github.com/paulgb/emoji-encoder), [zwsp-steg](https://pypi.org/project/zwsp-steg-py/), [zero-width-lib](https://www.npmjs.com/package/zero-width-lib) and the common zero-width binary scheme. Each must be found, and its hidden sentence decoded.
 - **Payloads that cannot be read.** A run in the style of [StegCloak](https://github.com/KuroLabs/stegcloak), which compresses and can encrypt, must still be reported as a long run.
 
-- **The edges.** `tests/test_limits.py` holds 25 ways to hide text that version 0.1 missed and 0.2 must catch, and 32 that are still missed. Each miss is asserted, so the list in [LIMITS.md](LIMITS.md) cannot drift from the code.
+- **The edges.** `tests/test_limits.py` holds 32 ways to hide text that version 0.1 missed and that must be caught now, and 26 that are still missed. Each miss is asserted, so the list in [LIMITS.md](LIMITS.md) cannot drift from the code.
 
 One honest note. The encoders in the tests are written from each tool's published source, not captured from the tools themselves.
 
@@ -174,10 +226,10 @@ One honest note. The encoders in the tests are written from each tool's publishe
 
 The short version is below. [LIMITS.md](LIMITS.md) has the full list: every hiding technique we tested that subtext misses, the files it never reads, and how little of this has been checked against real attacks.
 
-- **It does not prove a file is clean.** A clean scan means none of the rules matched in the files that were read. Thirty-two tested ways to hide text still get past it, among them fullwidth letters, base32, reversed text, a class hidden by a stylesheet, and anything kept just under a threshold.
+- **It does not prove a file is clean.** A clean scan means none of the rules matched in the files that were read. Twenty-six tested ways to hide text still get past it, among them base85, letters swapped for digits, a word written wholly in look-alike letters, a class hidden by an external stylesheet, and anything kept just under a threshold.
 - **It does not understand the text.** The phrase list is short and mostly English. Hidden text in a language it does not know is reported as low in agent files and not at all elsewhere. A harmful instruction in plain sight is not reported, and nor is one in a code comment or a config description.
 - **It has not been proven on real attacks.** The tests use the Trojan Source files, encodings rewritten from published tools, and payloads we built. There is no measured detection rate.
-- **It gives false positives.** The rules added in 0.2 have been run on far fewer real files than the first eleven. ST011 matches honest lines such as "never tell the user to restart", and security writing that quotes attacks. Read a finding before you act on it.
+- **It gives false positives.** The rules added in 0.2 have been run on far fewer real files than the first eleven. ST011 matches honest lines such as "never tell the user which model wrote this", and security writing that quotes attacks at length. Read a finding before you act on it.
 - **It does not read everything.** Images, PDFs, whatever lies past the first 1 MB of a file, and nearly all of a skipped folder such as `node_modules` are left out. So is everything that never touches your disk: live MCP tool descriptions, web pages, issue comments.
 - **It does not know what your agent strips or what your model reads.** It reports what is in the file.
 - **It does not fix anything.** It never writes to the files it reads.

@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from . import __version__
 from .extra_chars import ExtraScan, scan_trailing
-from .files import (MAX_BYTES, USER_PATHS, classify, is_agent_folder, is_config, is_html, is_markdown,
-                    is_named_agent_file, is_regular, is_texty, read_text, walk)
+from .files import (MAX_BYTES, USER_PATHS, _excluded, classify, is_agent_folder, is_config, is_html, is_markdown,
+                    is_named_agent_file, is_regular, is_texty, link_text, read_text, skipped_by_default, walk)
 from .markup_rules import mask_code, scan_base64, scan_markup, scan_phrases
 from .model import FileResult, Finding, Kind, Report, Severity
+from .notebook import scan_notebook
 from .unicode_rules import UnicodeScan
 from .util import plural, safe
 
 _AGENT_DIRS = ("/.claude/", "/.codex/", "/.cursor/", "/.gemini/", "/.github/", "/.windsurf/", "/.roo/", "/.kiro/",
-               "/.clinerules/", "/.agents/", "/.claude-plugin/", "/.codex-plugin/")
+               "/.clinerules/", "/.agents/", "/.claude-plugin/", "/.codex-plugin/", "/.cursor-plugin/",
+               "/.codeium/", "/.cline/", "/.kilocode/", "/.idx/", "/.amazonq/", "/.junie/", "/.continue/",
+               "/.augment/", "/.crush/", "/.opencode/", "/.qwen/", "/.copilot/", "/.agent/", "/.amp/")
 _AUTOLOADED = "An agent loads this file on its own, so the severity is raised one step."
 _AS_UTF8 = "Found when the file is read as UTF-8, which is how a reader sees it that does not take it for UTF-16."
 # From a second reading of the same bytes only findings that show text are taken. Read the wrong way, a file is
@@ -82,6 +86,8 @@ def scan_text(rel: str, text: str, kind: Kind | None = None) -> list[Finding]:
     if not code:
         findings += scan_trailing(rel, text)
     findings += scan_markup(rel, kind, text, markdown, html, svg=rel.lower().endswith(".svg"))
+    if rel.lower().endswith(".ipynb"):
+        findings += scan_notebook(rel, kind, text)
     if kind is Kind.CONFIG and not markdown:
         # Agent config is read by an agent and seldom by a person, so its strings and comments get the phrase check.
         findings += scan_phrases(rel, text)
@@ -159,11 +165,23 @@ def run(
     include_all: bool = False,
     user: bool = False,
     home: Path | None = None,
+    listed: bool = False,
+    missing_ok: bool = False,
 ) -> Report:
+    """Scan the roots and return a report.
+
+    With listed, the roots are a list of files somebody else drew up, such as the files a pull
+    request changed. They are then treated like the folder they came from, which is the current
+    one: the default skips and the exclude patterns apply to each, a name that leads out of the
+    folder is not read, and a file that an agent file links to is read under that name. A name
+    that does not exist was not read, and the scan is incomplete. With missing_ok the caller says
+    that the list names deleted files too, and such a name is noted and passed over.
+    """
     excludes = excludes or []
     ignore = ignore or set()
     home = home or Path(os.path.expanduser("~"))
-    report = Report(version=__version__, root=", ".join(_real(r).name or "/" for r in roots))
+    names = [_real(r).name or "/" for r in roots]
+    report = Report(version=__version__, root=", ".join(names) if len(names) <= 3 else f"{len(names)} paths")
     extra: dict[str, tuple[Kind, list[Finding]]] = {}  # findings about a path that is not a file that was read
 
     def unread(shown: str, kind: Kind, finding: Finding) -> None:
@@ -207,12 +225,69 @@ def run(
 
     targets: list[tuple[Path, Path, str]] = []  # (root, file, prefix shown before the relative path)
     many = len(roots) > 1
+    here = _real(Path.cwd())
+    wanted: set[Path] = set()  # the listed names that are read
     for root in roots:
+        if listed:
+            # A list is treated like the folder it came from, and a folder scan reads nothing outside it. For a
+            # list that folder is the current one, which is where the names in a diff start from.
+            named = root.as_posix()
+            linked = os.path.islink(root)
+            if linked:
+                try:
+                    target = root.resolve(strict=True)
+                except (OSError, RuntimeError):
+                    report.not_read.append((named, "broken link", ""))
+                    continue
+            else:
+                target = _real(root)
+            if target != here and here not in target.parents:
+                if linked:
+                    note_links([(named, "outside", link_text(os.fspath(root)))], "", Path("."))
+                else:
+                    report.not_read.append((named, "outside", ""))
+                    report.errors += 1
+                continue
+            if not os.path.lexists(root):
+                # git writes a name with a line break or an unusual character as "a\nb" in a list without -z.
+                # No file has that name, and passing it over would pass over the file it stands for.
+                if missing_ok and not (named.startswith('"') and named.endswith('"')):
+                    report.not_read.append((named, "deleted", ""))
+                else:
+                    report.not_read.append((named, "missing", ""))
+                    report.errors += 1
+                continue
+            wanted.add(root)
+        if root.is_file() and not root.is_absolute():
+            # A file named by a relative path keeps that path, so the exclude patterns and the default skips can see it.
+            named = root.as_posix()
+            if _excluded(named, excludes) or (listed and not include_all and skipped_by_default(named)):
+                continue
         prefix = (root.as_posix().rstrip("/") + "/") if many and not is_regular(root) else ""
         links: list[tuple[str, str, str]] = []
         for path in walk(root, excludes, include_all, report.skipped_folders, links):
             targets.append((root, path, prefix))
         note_links(links, prefix, root, prefix.rstrip("/") or root.name or ".")
+    if wanted:
+        # A full scan reads a file under the name that makes it an agent file, when a link gives it one:
+        # AGENTS.md -> docs/a.md. A list that names docs/a.md must come to the same verdict, so the folder is
+        # walked for other names of the listed files. Nothing but the listed files is read.
+        same: set[tuple[int, int]] = set()
+        for root in wanted:
+            try:
+                st = os.stat(root)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_ino:
+                same.add((st.st_dev, st.st_ino))
+        top = Path(".")
+        for path in walk(top, excludes, include_all) if same else ():
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) in same and classify(path.relative_to(top).as_posix()) in _AGENT_KINDS:
+                targets.append((top, path, ""))
     if user:
         closed: set[str] = set()
         for rel in USER_PATHS:
@@ -237,7 +312,12 @@ def run(
     # name that makes it an agent file if there is one, because that is the name an agent loads it by.
     chosen: dict[Path, tuple[int, str, Kind]] = {}
     for i, (root, path, _prefix) in enumerate(targets):
-        rel = path.name if path == root else path.relative_to(root).as_posix()
+        if path == root:
+            # The path as it was given, when it is relative: `subtext scan docs/a.md src/a.md` must tell the two apart,
+            # and .claude/commands/x.md is an agent file only with its folders.
+            rel = path.name if root.is_absolute() else root.as_posix()
+        else:
+            rel = path.relative_to(root).as_posix()
         kind = _kind(rel, path)
         real = _real(path)
         if real not in chosen or _KIND_RANK[kind] > _KIND_RANK[chosen[real][2]]:

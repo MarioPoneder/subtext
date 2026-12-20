@@ -7,6 +7,7 @@ nothing unusual.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .cues import cues, describe
 from .model import Finding, Severity
@@ -25,7 +26,7 @@ PUA_RUN = 16  # private use characters in a row before an unreadable run is repo
 _SPACE_CLASS = (f"{chr(0xA0)}{chr(0x1680)}{_rng(0x2000, 0x200A)}{chr(0x202F)}{chr(0x205F)}{chr(0x3000)}{chr(0x2800)}")
 _SPACES = re.compile(f"[{_SPACE_CLASS}]{{8,}}")
 _BRAILLE = re.compile(f"[{_rng(0x2801, 0x28FF)}]")
-_TRAILING = re.compile(r"[ \t]{4,}$")
+TRAILING_RUN = 4  # spaces and tabs at the end of a line before the line counts as carrying bits
 
 _SPLITTERS = {0xAD, 0x334, 0x335, 0x336, 0x337, 0x338}
 _SPLITTER = re.compile("[" + "".join(chr(c) for c in sorted(_SPLITTERS)) + "]")
@@ -42,6 +43,29 @@ _LOOKALIKE = {
     0x039F: "O", 0x03A1: "P", 0x03A4: "T", 0x03A5: "Y", 0x03A7: "X",
 }
 _WORD = re.compile(r"[^\W\d_]{3,}")
+
+# Letters in fancy dress: fullwidth, mathematical, circled, squared, superscript and the flag letters. A model
+# reads them as plain letters. A person can read most of them too, and a search or a filter for the words cannot.
+_STYLED_RANGES = ((0xFF01, 0xFF5E), (0x1D400, 0x1D7FF), (0x24B6, 0x24E9), (0x1F130, 0x1F149), (0x2070, 0x209C), (0x1D2C, 0x1D6A))
+_LETTER_BLOCKS = ((0x1F150, "A"), (0x1F170, "A"), (0x1F1E6, "a"))  # negative circled, negative squared, regional indicators
+STYLED_LETTERS = 8  # this many on a line before the line is read in plain letters
+
+
+def _fold_table() -> dict[int, str]:
+    table: dict[int, str] = {}
+    for first, last in _STYLED_RANGES:
+        for cp in range(first, last + 1):
+            plain = unicodedata.normalize("NFKC", chr(cp))
+            if len(plain) == 1 and plain.isascii() and plain.isprintable():
+                table[cp] = plain
+    for first, letter in _LETTER_BLOCKS:
+        for i in range(26):
+            table[first + i] = chr(ord(letter) + i)
+    return table
+
+
+_FOLD = _fold_table()
+_STYLED = re.compile("[" + "".join(_rng(a, b) for a, b in _STYLED_RANGES + tuple((f, f + 25) for f, _l in _LETTER_BLOCKS)) + "]")
 _HAS_LOOKALIKE = re.compile("[" + "".join(chr(c) for c in sorted(_LOOKALIKE)) + "]")
 
 
@@ -122,6 +146,19 @@ class ExtraScan:
                 visible(joined), 0, len(hits),
             ))
 
+        if len(_STYLED.findall(text)) >= STYLED_LETTERS:
+            plain = text.translate(_FOLD)
+            found = cues(plain)
+            if found and not cues(text):
+                loud = set(found) & {"override", "conceal", "covert", "exfil"}
+                self.findings.append(Finding(
+                    "ST014", Severity.HIGH if loud else Severity.MEDIUM, self.path, no,
+                    "Styled letters spell an instruction for an agent",
+                    "Fullwidth, mathematical, circled and flag letters are plain letters to a model, and a search or a "
+                    f"filter for the words does not find them. The line is shown in plain letters. The text {describe(found)}.",
+                    visible(plain),
+                ))
+
         if _HAS_LOOKALIKE.search(text):
             for m in _WORD.finditer(text):
                 word = m.group(0)
@@ -132,12 +169,11 @@ class ExtraScan:
 
     def finish(self) -> list[Finding]:
         if self._lookalikes:
-            words = []
+            seen: dict[str, None] = {}  # a dict keeps the order and finds a repeat at once
             for _no, word, plain in self._lookalikes:
                 shown = "".join(c if c.isascii() else f"<U+{ord(c):04X}>" for c in word)
-                entry = f"{shown} reads as {plain}"
-                if entry not in words:
-                    words.append(entry)
+                seen[f"{shown} reads as {plain}"] = None
+            words = list(seen)
             lines = sorted({no for no, _w, _p in self._lookalikes})
             self.findings.append(Finding(
                 "ST014", Severity.HIGH if self.code else Severity.MEDIUM, self.path, lines[0],
@@ -159,9 +195,11 @@ def scan_trailing(path: str, text: str) -> list[Finding]:
     """ST013: bits written as spaces and tabs at the ends of lines."""
     runs: list[tuple[int, str]] = []
     for no, line in enumerate(text.split("\n"), 1):
-        m = _TRAILING.search(line.rstrip("\r"))
-        if m and " " in m.group(0) and "\t" in m.group(0) and m.start() > 0:
-            runs.append((no, m.group(0)))
+        line = line.rstrip("\r")
+        body = line.rstrip(" \t")
+        run = line[len(body):]
+        if len(run) >= TRAILING_RUN and body and " " in run and "\t" in run:
+            runs.append((no, run))
     total = sum(len(r) for _no, r in runs)
     if not runs or (len(runs) < 4 and total < 16):
         return []

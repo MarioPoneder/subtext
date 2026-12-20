@@ -30,34 +30,79 @@ SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "po
 
 MARKDOWN_SUFFIXES = {".md", ".mdx", ".mdc", ".markdown"}
 HTML_SUFFIXES = {".html", ".htm"}
-CONFIG_SUFFIXES = {".json", ".jsonc", ".yaml", ".yml", ".toml"}
+CONFIG_SUFFIXES = {".json", ".jsonc", ".yaml", ".yml", ".toml", ".ipynb"}  # a notebook is a JSON file
 TEXT_SUFFIXES = {".txt", ".rst", ".adoc"}
 
+# Files and folders that agents load on their own. Checked against each tool's documentation in
+# December 2026; the pull request that added a name says where it comes from. Lower case throughout.
 _INSTRUCTION_NAMES = {
     "claude.md", "claude.local.md", "agents.md", "agents.override.md", "gemini.md", "skill.md",
-    ".cursorrules", ".windsurfrules", ".clinerules", "copilot-instructions.md", "conventions.md",
-    "llms.txt", "llms-full.txt", ".goosehints", "guidelines.md",
+    ".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".roomodes", ".kilocodemodes", ".goosehints",
+    ".augment-guidelines", "copilot-instructions.md", "conventions.md", "guidelines.md",
+    "llms.txt", "llms-full.txt",
 }
+# Names that are also ordinary file names: docs/review.md, blog/agent.md, config/.rules. Their tools read them from
+# the top of a repository, so they are agent files at the top of what is scanned and nowhere below it.
+_TOP_NAMES = {"agent.md", "review.md", "replit.md", "warp.md", "crush.md", "crush.local.md", "qwen.md", ".rules"}
+# The same, for a name that its tool reads from one folder.
+_PLACED_NAMES = {
+    "qwen.md": (".qwen/",), "crush.md": (".config/crush/",), "global_rules.md": (".codeium/windsurf/memories/",),
+    "airules.md": (".idx/",),
+}
+# Roo Code and Cline read one rules file for each mode, such as .roorules-code. The mode is a plain word:
+# .roorules-code.png is a picture.
+_INSTRUCTION_MODES = re.compile(r"\.(?:roorules|clinerules)-[a-z0-9][a-z0-9_-]*")
+_INSTRUCTION_ENDINGS = (".instructions.md", ".prompt.md", ".chatmode.md", ".agent.md")
 _INSTRUCTION_DIRS = (
     ".claude/commands/", ".claude/agents/", ".claude/skills/", ".claude/rules/", ".claude/output-styles/",
-    ".cursor/rules/", ".cursor/commands/", ".windsurf/rules/", ".clinerules/", ".roo/rules/", ".kiro/steering/",
-    ".github/instructions/", ".github/prompts/", ".github/chatmodes/", ".github/agents/",
-    ".codex/prompts/", ".codex/skills/", ".gemini/commands/", ".agents/", "skills/", "commands/", "agents/",
+    ".claude/agent-memory/", ".claude/agent-memory-local/",
+    ".cursor/rules/", ".cursor/commands/", ".cursor/skills/", ".cursor/agents/",
+    ".windsurf/rules/", ".windsurf/workflows/", ".windsurf/skills/",
+    ".codeium/windsurf/memories/", ".codeium/windsurf/global_workflows/", ".codeium/windsurf/skills/",
+    ".clinerules/", ".cline/rules/", ".cline/workflows/", ".cline/skills/", ".cline/agents/",
+    "documents/cline/rules/", "documents/cline/workflows/",
+    ".roo/rules/", ".roo/rules-", ".roo/commands/", ".roo/skills/", ".roo/skills-",
+    ".kilocode/rules/", ".kilocode/workflows/",
+    ".kiro/steering/", ".kiro/skills/", ".kiro/agents/", ".amazonq/rules/", ".continue/rules/",
+    ".augment/rules/", ".augment/commands/", ".crush/skills/", ".qwen/skills/",
+    ".opencode/agent/", ".opencode/agents/", ".opencode/command/", ".opencode/commands/", ".opencode/skill/", ".opencode/skills/",
+    ".github/instructions/", ".github/prompts/", ".github/chatmodes/", ".github/agents/", ".github/skills/",
+    ".copilot/instructions/", ".copilot/agents/", ".copilot/skills/",
+    ".codex/prompts/", ".codex/skills/", ".gemini/commands/", ".gemini/skills/", ".gemini/agents/",
+    ".agents/", ".agent/rules/", ".agent/skills/", ".agent/workflows/", "skills/", "commands/", "agents/",
 )
 _CONFIG_NAMES = {
     ".mcp.json", "mcp.json", "claude_desktop_config.json", "plugin.json", "marketplace.json", "hooks.json",
-    ".aider.conf.yml",
+    ".aider.conf.yml", "mcp-config.json", "mcp_config.json", "mcp_config.local.json", "cline_mcp_settings.json",
+    "opencode.json", "opencode.jsonc", "crush.json", ".crush.json",
+    "gemini-extension.json", "managed-settings.json", "managed-mcp.json",
 }
-_CONFIG_DIRS = (".claude/", ".codex/", ".gemini/", ".cursor/", ".claude-plugin/", ".codex-plugin/")
+_CONFIG_DIRS = (
+    ".claude/", ".codex/", ".gemini/", ".cursor/", ".claude-plugin/", ".codex-plugin/", ".cursor-plugin/", ".plugin/",
+    ".roo/", ".kiro/settings/", ".qwen/", ".amp/", ".opencode/", ".continue/",
+    ".github/copilot/", ".github/hooks/", ".copilot/",
+)
 
 # Folders in the home directory that hold instructions agents load for every project.
 USER_PATHS = (
     ".claude/CLAUDE.md", ".claude/skills", ".claude/commands", ".claude/agents", ".claude/rules",
-    ".claude/plugins", ".claude/output-styles",
+    ".claude/plugins", ".claude/output-styles", ".claude/agent-memory",
     ".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/prompts", ".codex/skills", ".codex/plugins",
-    ".gemini/GEMINI.md", ".gemini/commands", ".gemini/extensions",
-    ".cursor/rules", ".cursor/mcp.json", ".cursor/commands",
-    ".codeium/windsurf/memories",
+    ".gemini/GEMINI.md", ".gemini/commands", ".gemini/extensions", ".gemini/skills",
+    ".gemini/agents", ".gemini/config",
+    ".cursor/rules", ".cursor/mcp.json", ".cursor/commands", ".cursor/skills", ".cursor/agents", ".cursor/hooks.json",
+    ".codeium/windsurf/memories", ".codeium/windsurf/global_workflows", ".codeium/windsurf/skills",
+    ".codeium/windsurf/mcp_config.json",
+    ".copilot/copilot-instructions.md", ".copilot/instructions", ".copilot/agents", ".copilot/skills",
+    ".copilot/mcp-config.json",
+    ".cline/rules", ".cline/workflows", ".cline/skills", ".cline/agents", "Documents/Cline/Rules", "Documents/Cline/Workflows",
+    ".roo/rules", ".roo/commands", ".roo/skills", ".kilocode/rules",
+    ".kiro/steering", ".kiro/skills", ".kiro/settings/mcp.json", ".qwen/QWEN.md", ".qwen/skills",
+    ".junie/AGENTS.md", ".augment/rules", ".augment/user-guidelines.md", ".aider.conf.yml",
+    ".agents/AGENTS.md", ".agents/skills", ".agents/commands", ".config/AGENTS.md", ".config/agents/skills",
+    ".config/zed/AGENTS.md", "AppData/Roaming/Zed/AGENTS.md",
+    ".config/opencode/AGENTS.md", ".config/opencode/skills", ".config/opencode/opencode.json",
+    ".config/amp/AGENTS.md", ".config/amp/skills", ".config/crush/CRUSH.md", ".config/crush/skills",
     ".config/goose/.goosehints",
 )
 
@@ -83,7 +128,9 @@ def classify(rel: str) -> Kind:
     name = low.rsplit("/", 1)[-1]
     padded = "/" + low
     suffix = os.path.splitext(name)[1]
-    if name in _INSTRUCTION_NAMES or name.endswith((".instructions.md", ".prompt.md", ".chatmode.md", ".agent.md")):
+    if name in _INSTRUCTION_NAMES or name.endswith(_INSTRUCTION_ENDINGS) or _INSTRUCTION_MODES.fullmatch(name):
+        return Kind.INSTRUCTIONS
+    if (name in _TOP_NAMES and "/" not in low) or any(padded.endswith("/" + d + name) for d in _PLACED_NAMES.get(name, ())):
         return Kind.INSTRUCTIONS
     if suffix in MARKDOWN_SUFFIXES | TEXT_SUFFIXES | {""} and any("/" + d in padded for d in _INSTRUCTION_DIRS):
         return Kind.INSTRUCTIONS
@@ -176,6 +223,18 @@ def loads_itself(rel: str) -> bool:
     return any("/" + d in low for d in _INSTRUCTION_DIRS + _CONFIG_DIRS if d.startswith("."))
 
 
+def skipped_by_default(rel: str) -> bool:
+    """True for a path that a folder scan would leave out: lock files, minified files, and what sits in a skipped folder.
+
+    Used for a list of changed files, so that the list is treated like the folder it came from.
+    """
+    parts = rel.split("/")
+    name = parts[-1]
+    if name in SKIP_NAMES or name.lower().endswith(SKIP_SUFFIXES):
+        return True
+    return any(part in SKIP_DIRS for part in parts[:-1]) and not loads_itself(rel)
+
+
 def is_named_agent_file(rel: str) -> bool:
     """True for a file that an agent loads whole and on its own, and that has no reason to be large.
 
@@ -187,9 +246,11 @@ def is_named_agent_file(rel: str) -> bool:
     name = rel.lower().rsplit("/", 1)[-1]
     if name in _LONG_BY_DESIGN:
         return False
+    kind = classify(rel)
+    if name in _TOP_NAMES or name in _PLACED_NAMES:
+        return kind is Kind.INSTRUCTIONS  # review.md is such a file at the top of the scan and not in docs/
     if classify(name) in (Kind.INSTRUCTIONS, Kind.CONFIG):
         return True
-    kind = classify(rel)
     if kind is Kind.INSTRUCTIONS:
         return in_agent_folder(rel)
     return kind is Kind.CONFIG and name in _SETTINGS_NAMES
