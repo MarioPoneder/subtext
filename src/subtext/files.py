@@ -36,41 +36,50 @@ TEXT_SUFFIXES = {".txt", ".rst", ".adoc"}
 # Files and folders that agents load on their own. Checked against each tool's documentation in
 # December 2026; the pull request that added a name says where it comes from. Lower case throughout.
 _INSTRUCTION_NAMES = {
-    "claude.md", "claude.local.md", "agents.md", "agents.override.md", "agents.local.md", "agent.md", "gemini.md",
-    "skill.md", "qwen.md", "warp.md", "crush.md", "crush.local.md", "replit.md", "review.md",
-    ".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".roomodes", ".rules", ".goosehints",
-    ".augment-guidelines", "copilot-instructions.md", "conventions.md", "guidelines.md", "global_rules.md",
-    "airules.md", "llms.txt", "llms-full.txt",
+    "claude.md", "claude.local.md", "agents.md", "agents.override.md", "gemini.md", "skill.md",
+    ".cursorrules", ".windsurfrules", ".clinerules", ".roorules", ".roomodes", ".kilocodemodes", ".goosehints",
+    ".augment-guidelines", "copilot-instructions.md", "conventions.md", "guidelines.md",
+    "llms.txt", "llms-full.txt",
 }
-# Roo Code and Cline read one rules file for each mode, such as .roorules-code.
-_INSTRUCTION_PREFIXES = (".roorules-", ".clinerules-")
+# Names that are also ordinary file names: docs/review.md, blog/agent.md, config/.rules. Their tools read them from
+# the top of a repository, so they are agent files at the top of what is scanned and nowhere below it.
+_TOP_NAMES = {"agent.md", "review.md", "replit.md", "warp.md", "crush.md", "crush.local.md", "qwen.md", ".rules"}
+# The same, for a name that its tool reads from one folder.
+_PLACED_NAMES = {
+    "qwen.md": (".qwen/",), "crush.md": (".config/crush/",), "global_rules.md": (".codeium/windsurf/memories/",),
+    "airules.md": (".idx/",),
+}
+# Roo Code and Cline read one rules file for each mode, such as .roorules-code. The mode is a plain word:
+# .roorules-code.png is a picture.
+_INSTRUCTION_MODES = re.compile(r"\.(?:roorules|clinerules)-[a-z0-9][a-z0-9_-]*")
 _INSTRUCTION_ENDINGS = (".instructions.md", ".prompt.md", ".chatmode.md", ".agent.md")
 _INSTRUCTION_DIRS = (
     ".claude/commands/", ".claude/agents/", ".claude/skills/", ".claude/rules/", ".claude/output-styles/",
     ".claude/agent-memory/", ".claude/agent-memory-local/",
     ".cursor/rules/", ".cursor/commands/", ".cursor/skills/", ".cursor/agents/",
-    ".grok/rules/", ".grok/skills/", ".grok/agents/",
     ".windsurf/rules/", ".windsurf/workflows/", ".windsurf/skills/",
-    ".devin/rules/", ".devin/workflows/", ".devin/skills/", ".codeium/",
-    ".clinerules/", ".cline/rules/", ".cline/workflows/", ".cline/skills/", ".cline/agents/", "cline/rules/", "cline/workflows/",
+    ".codeium/windsurf/memories/", ".codeium/windsurf/global_workflows/", ".codeium/windsurf/skills/",
+    ".clinerules/", ".cline/rules/", ".cline/workflows/", ".cline/skills/", ".cline/agents/",
+    "documents/cline/rules/", "documents/cline/workflows/",
     ".roo/rules/", ".roo/rules-", ".roo/commands/", ".roo/skills/", ".roo/skills-",
-    ".kilo/rules/", ".kilo/skills/", ".kilo/commands/", ".kilocode/rules/", ".kilocode/workflows/",
-    ".kiro/steering/", ".kiro/skills/", ".kiro/agents/", ".amazonq/rules/", ".junie/", ".continue/rules/",
-    ".augment/", ".crush/skills/", ".opencode/", ".qwen/skills/",
+    ".kilocode/rules/", ".kilocode/workflows/",
+    ".kiro/steering/", ".kiro/skills/", ".kiro/agents/", ".amazonq/rules/", ".continue/rules/",
+    ".augment/rules/", ".augment/commands/", ".crush/skills/", ".qwen/skills/",
+    ".opencode/agent/", ".opencode/agents/", ".opencode/command/", ".opencode/commands/", ".opencode/skill/", ".opencode/skills/",
     ".github/instructions/", ".github/prompts/", ".github/chatmodes/", ".github/agents/", ".github/skills/",
     ".copilot/instructions/", ".copilot/agents/", ".copilot/skills/",
     ".codex/prompts/", ".codex/skills/", ".gemini/commands/", ".gemini/skills/", ".gemini/agents/",
-    ".agents/", ".agent/rules/", ".agent/skills/", "skills/", "commands/", "agents/",
+    ".agents/", ".agent/rules/", ".agent/skills/", ".agent/workflows/", "skills/", "commands/", "agents/",
 )
 _CONFIG_NAMES = {
     ".mcp.json", "mcp.json", "claude_desktop_config.json", "plugin.json", "marketplace.json", "hooks.json",
     ".aider.conf.yml", "mcp-config.json", "mcp_config.json", "mcp_config.local.json", "cline_mcp_settings.json",
-    "hooks.v1.json", "opencode.json", "opencode.jsonc", "kilo.jsonc", "crush.json", ".crush.json",
+    "opencode.json", "opencode.jsonc", "crush.json", ".crush.json",
     "gemini-extension.json", "managed-settings.json", "managed-mcp.json",
 }
 _CONFIG_DIRS = (
     ".claude/", ".codex/", ".gemini/", ".cursor/", ".claude-plugin/", ".codex-plugin/", ".cursor-plugin/", ".plugin/",
-    ".grok/", ".devin/", ".roo/", ".kiro/settings/", ".qwen/", ".amp/", ".opencode/", ".continue/",
+    ".roo/", ".kiro/settings/", ".qwen/", ".amp/", ".opencode/", ".continue/",
     ".github/copilot/", ".github/hooks/", ".copilot/",
 )
 
@@ -79,17 +88,15 @@ USER_PATHS = (
     ".claude/CLAUDE.md", ".claude/skills", ".claude/commands", ".claude/agents", ".claude/rules",
     ".claude/plugins", ".claude/output-styles", ".claude/agent-memory",
     ".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/prompts", ".codex/skills", ".codex/plugins",
-    ".gemini/GEMINI.md", ".gemini/AGENTS.md", ".gemini/commands", ".gemini/extensions", ".gemini/skills",
+    ".gemini/GEMINI.md", ".gemini/commands", ".gemini/extensions", ".gemini/skills",
     ".gemini/agents", ".gemini/config",
     ".cursor/rules", ".cursor/mcp.json", ".cursor/commands", ".cursor/skills", ".cursor/agents", ".cursor/hooks.json",
-    ".grok/rules", ".grok/skills", ".grok/agents",
     ".codeium/windsurf/memories", ".codeium/windsurf/global_workflows", ".codeium/windsurf/skills",
-    ".codeium/windsurf/mcp_config.json", ".devin/rules", ".devin/global_rules.md",
-    ".config/devin/AGENTS.md", ".config/devin/skills", "AppData/Roaming/devin/AGENTS.md", "AppData/Roaming/devin/skills",
+    ".codeium/windsurf/mcp_config.json",
     ".copilot/copilot-instructions.md", ".copilot/instructions", ".copilot/agents", ".copilot/skills",
     ".copilot/mcp-config.json",
     ".cline/rules", ".cline/workflows", ".cline/skills", ".cline/agents", "Documents/Cline/Rules", "Documents/Cline/Workflows",
-    ".roo/rules", ".roo/commands", ".roo/skills", ".kilo/skills", ".kilocode/rules",
+    ".roo/rules", ".roo/commands", ".roo/skills", ".kilocode/rules",
     ".kiro/steering", ".kiro/skills", ".kiro/settings/mcp.json", ".qwen/QWEN.md", ".qwen/skills",
     ".junie/AGENTS.md", ".augment/rules", ".augment/user-guidelines.md", ".aider.conf.yml",
     ".agents/AGENTS.md", ".agents/skills", ".agents/commands", ".config/AGENTS.md", ".config/agents/skills",
@@ -121,7 +128,9 @@ def classify(rel: str) -> Kind:
     name = low.rsplit("/", 1)[-1]
     padded = "/" + low
     suffix = os.path.splitext(name)[1]
-    if name in _INSTRUCTION_NAMES or name.endswith(_INSTRUCTION_ENDINGS) or name.startswith(_INSTRUCTION_PREFIXES):
+    if name in _INSTRUCTION_NAMES or name.endswith(_INSTRUCTION_ENDINGS) or _INSTRUCTION_MODES.fullmatch(name):
+        return Kind.INSTRUCTIONS
+    if (name in _TOP_NAMES and "/" not in low) or any(padded.endswith("/" + d + name) for d in _PLACED_NAMES.get(name, ())):
         return Kind.INSTRUCTIONS
     if suffix in MARKDOWN_SUFFIXES | TEXT_SUFFIXES | {""} and any("/" + d in padded for d in _INSTRUCTION_DIRS):
         return Kind.INSTRUCTIONS
