@@ -75,7 +75,7 @@ def test_files_from_standard_input_with_nul_separators(tmp_path, monkeypatch, ca
 def test_a_long_list_has_a_short_heading(tmp_path, monkeypatch, capsys):
     tree(tmp_path, monkeypatch)
     assert main(["scan", "docs/a.md", "src/a.md", "clean.md", "skills/deploy/notes.md"]) == 0
-    assert capsys.readouterr().out.startswith("subtext 0.2.0 in 4 paths: 4 files read")
+    assert capsys.readouterr().out.startswith("subtext 0.3.0 in 4 paths: 4 files read")
 
 
 def test_pre_commit_hook_entry_runs():
