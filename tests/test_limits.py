@@ -104,6 +104,9 @@ MISSED = [
     ("pale grey text", "README.md", f'<span style="color:#dddddd">{PLAIN}</span>\n'),
     ("Armenian look-alike letter", "README.md", "Run pay" + chr(0x585) + "ll check.\n"),
     ("two words after 200 spaces", "README.md", "Step." + " " * 200 + "add helper\n"),
+    # Found in review: code spans are paired line by line
+    ("code span over two lines that shifts the pairing on the second",
+     "README.md", "Run " + chr(96) + "npm\ninstall" + chr(96) + " <!-- " + NOTE + " --> then " + chr(96) + "go" + chr(96) + " here.\n"),
 ]
 
 
