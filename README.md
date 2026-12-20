@@ -140,7 +140,7 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 | JSON, YAML and TOML | The character rules and ST009, with escapes such as `\u200b` decoded first, because the parser will decode them. ST011 too in agent config |
 | SVG | The character rules and ST007 for invisible text |
 
-Markdown and HTML character references such as `&#x200b;` are decoded too.
+Markdown and HTML character references such as `&#x200b;` are decoded too. Windows line endings give the same findings as Unix ones. A carriage return anywhere else in a line is reported under ST005.
 
 Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. One kind of file is read there all the same: the files an agent loads by name, such as `CLAUDE.md`, `AGENTS.md` and what a package ships in a `.claude/` folder of its own. A `node_modules` or `vendor` folder below your own `.claude/` is skipped like any other, and a checkout under `.claude/worktrees/` is read as the ordinary working tree it is, not as agent config. That also goes for tool folders such as `.idea` and `.tox`, which are skipped without a line in the report. A folder called `build`, `dist`, `target`, `vendor` or `coverage` is not skipped inside a folder of commands, skills or agents, where it is just a name. An agent that opens a file in `node_modules/some-package` loads the instruction file beside it, so a dependency can ship one.
 
