@@ -56,7 +56,10 @@ All tested, all missed.
 | Private use characters that carry text with any mapping other than a fixed offset | Reported as a run when 16 or longer, as medium, and not decoded |
 | Trailing spaces and tabs on fewer than four lines and under 16 characters in total | Below the threshold |
 | Trailing whitespace in source code | Not checked there. Too many code files have it |
-| A run of fewer than eight zero-width characters | Reported, but only as low. Seven characters can carry very little, but not nothing |
+| A run of fewer than eight invisible characters | Reported, but only as low. Seven characters can carry very little, but not nothing |
+| Invisible characters spread out so that fewer than sixteen fall on any one line | The same: one low finding for the file, which gives the count and the lines |
+| Sixteen or more invisible characters on one line of a code file that is longer than 2,000 characters | Low only. Bundled code holds tables of these characters |
+| A single variation selector after a symbol, an emoji, a digit or an ideograph | Skipped on purpose, because that is where they belong. Selectors placed one after each symbol in a row of symbols are not seen |
 | A single zero-width joiner, non-joiner or direction mark next to Arabic, Hebrew, Indic and similar scripts, or a joiner between emoji | Skipped on purpose, because those scripts and emoji need them. Two or more together are still reported |
 
 ### Encodings
@@ -69,7 +72,7 @@ All tested, all missed.
 | Base64 under 16 characters, hex under 24 digits | Below the threshold |
 | Base64 or hex that decodes to fewer than five words with no instruction phrase, outside agent instruction files | Not reported. Short tokens and identifiers look the same |
 | ROT13 that decodes to text with no instruction phrase | ROT13 is only recognised by what it decodes to |
-| An invisible-character scheme we do not know | The run is reported as high, but not decoded. Compressed or encrypted payloads (StegCloak) are in this group |
+| An invisible-character scheme we do not know | The run is reported as high, but not decoded. Compressed or encrypted payloads (StegCloak) are in this group. Any two invisible characters used as bits are decoded, whichever two they are |
 | A payload split across several files | Each file is judged alone |
 
 ### Markup

@@ -11,19 +11,33 @@ from .util import char_name, mostly_text, plural, visible
 
 TAG = (0xE0000, 0xE007F)
 BIDI = {0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
-ZERO_WIDTH = {
-    0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064,
-    0xFEFF, 0x180E, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x034F, 0x061C,
-}
+SOFT_HYPHEN = 0x00AD
+# Characters that draw nothing and take no space. This is what Unicode calls default ignorable (the fillers, the
+# zero-width and deprecated format characters, the reserved code points next to them), without the bidi controls,
+# variation selectors and tags, which have rules of their own, and with the annotation and hieroglyph format
+# characters, which are not on that list and are just as blank. A scheme that hides bits needs two characters
+# nobody sees, and any two of these will do, so all of them count.
+_INVISIBLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x200B, 0x200F), (0x2060, 0x2065), (0x206A, 0x206F), (0x3164, 0x3164), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFFB), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0080, 0xE00FF), (0xE01F0, 0xE0FFF),
+)
+ZERO_WIDTH = {cp for first, last in _INVISIBLE for cp in range(first, last + 1)}
 SCATTER_THRESHOLD = 6  # this many single invisible characters on one line is deliberate
 RUN_THRESHOLD = 8  # this many invisible characters in a row is treated as a payload
+LINE_THRESHOLD = 16  # this many on one line, however they are spread, is reported and decoded
+LONG_LINE = 2000  # a line of code longer than this is a bundle, where tables of characters are ordinary
+
+
+def _class(*ranges: tuple[int, int]) -> str:
+    return "".join(chr(first) if first == last else f"{chr(first)}-{chr(last)}" for first, last in ranges)
+
 
 SUSPECT = re.compile(
     "["
-    "\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
-    "\u3164\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e01ef"
-    "\x01-\x08\x0b\x0e-\x1f\x7f-\x9f\r"
-    "]+"
+    + _class(*_INVISIBLE, (0x202A, 0x202E), (0x2066, 0x2069), (0xFE00, 0xFE0F), (0xE0000, 0xE007F), (0xE0100, 0xE01EF))
+    + "\x01-\x08\x0b\x0e-\x1f\x7f-\x9f\r"
+    + "]+"
 )
 
 # Escapes that produce the same characters once a parser has read the file.
@@ -200,13 +214,17 @@ def _is_complex_script(ch: str) -> bool:
 def _legitimate(ch: str, before: str, after: str) -> bool:
     cp = ord(ch)
     if cp == 0x200D:
-        return bool(before and after) and (
-            (_is_emoji(before) and _is_emoji(after)) or (_is_complex_script(before) and _is_complex_script(after))
-        )
+        # Between two emoji it builds a sequence. Beside an Arabic or Indic letter it asks for a joining form,
+        # also at the edge of a word, which is how tables of letter forms are written.
+        if before and _is_complex_script(before) or after and _is_complex_script(after):
+            return True
+        return bool(before and after) and _is_emoji(before) and _is_emoji(after)
     if cp == 0x200C:
         return bool(before and after) and _is_complex_script(before) and _is_complex_script(after)
     if cp in (0x200E, 0x200F, 0x061C):
         return bool(before and _is_complex_script(before)) or bool(after and _is_complex_script(after))
+    if cp in (0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F):  # Khmer vowels and Mongolian variation selectors
+        return bool(before) and 0x1780 <= ord(before) <= 0x18AF
     return False
 
 
@@ -239,8 +257,11 @@ class UnicodeScan:
         note = " The characters are written as escapes or entities, so they appear once the file is parsed." if escaped else ""
         bidi: list[str] = []
         line_loose = 0
+        spread: list[str] = []  # every loose invisible character on the line, in order
         for m in SUSPECT.finditer(text):
             run = m.group(0)
+            if run == chr(SOFT_HYPHEN):
+                continue  # one soft hyphen is a hint where a word may break; words split by many are ST003 in extra_chars
             col = m.start() + 1
             before = text[m.start() - 1] if m.start() else ""
             after = text[m.end()] if m.end() < len(text) else ""
@@ -263,6 +284,13 @@ class UnicodeScan:
             elif doubled:
                 self._loose[char_name(vs[0])] += 1
                 self._loose_lines.append(no)
+                spread.append(vs[0])
+            elif len(vs) == 1 and before.isascii() and before.isalpha():
+                # A selector changes the look of a symbol, an emoji or an ideograph. After a Latin letter it does
+                # nothing, and one after each letter of a sentence is a payload that no run-length rule sees.
+                self._loose[char_name(vs)] += 1
+                self._loose_lines.append(no)
+                spread.append(vs)
 
             zw = "".join(c for c in run if ord(c) in ZERO_WIDTH)
             if len(zw) >= RUN_THRESHOLD:
@@ -272,6 +300,7 @@ class UnicodeScan:
                 if loose:
                     self._loose.update(char_name(c) for c in loose)
                     self._loose_lines.append(no)
+                    spread.extend(loose)
                     if _word_char(before) and _word_char(after):
                         line_loose += len(loose)
                         self._in_word = True
@@ -284,6 +313,22 @@ class UnicodeScan:
                 tail = text[m.end():m.end() + 6]
                 if "\x08" in ctrl or "\r" in ctrl or ("\x1b" in ctrl and re.match(r"\[(?:8m|[0-9;]*[ABCDHJKf])", tail)):
                     self._ctrl_hides = True
+        if len(spread) >= LINE_THRESHOLD and not (self.code and len(text) > LONG_LINE):
+            # Short runs kept apart by spaces, letters or soft hyphens stay under RUN_THRESHOLD. Together they are a payload.
+            selectors = "".join(c for c in spread if _is_vs(ord(c)))
+            decoded = _decode_run("".join(c for c in spread if not _is_vs(ord(c)))) or _decode_vs(selectors)
+            if decoded or line_loose < SCATTER_THRESHOLD:
+                names = ", ".join(sorted({char_name(c) for c in spread}))
+                self.findings.append(Finding(
+                    "ST004" if len(selectors) == len(spread) else "ST003",
+                    Severity.CRITICAL if decoded else Severity.MEDIUM, self.path, no,
+                    f"Hidden message in {len(spread)} invisible characters spread over one line" if decoded
+                    else f"{len(spread)} invisible characters spread over one line",
+                    f"Made of: {names}. No run of them is long, and together they are too many for an accident"
+                    + (" and they decode as text." if decoded else ". subtext could not decode them, which does not mean they carry nothing.")
+                    + note,
+                    visible(decoded), 0, len(spread),
+                ))
         if line_loose >= SCATTER_THRESHOLD:
             # Many single invisible characters on one line: a word split up so that a filter, a search or a
             # reviewer's eye does not match it. Show the line with them removed.
