@@ -6,7 +6,7 @@ Version 0.2.0.
 
 ## What a clean result means
 
-"Nothing hidden found" means: in the files that were read, none of the fourteen rules matched.
+"Nothing hidden found" means: in the files that were read, none of the rules matched.
 
 It does not mean:
 
@@ -113,13 +113,20 @@ These are not hidden from a person who opens the file, so the hiding rules do no
 
 | Not read | Note |
 | --- | --- |
-| The non-ASCII part of a file in an older encoding (Latin-1, Shift JIS and so on) | The file is read as ASCII and the other bytes are dropped. UTF-8, UTF-16 and UTF-32 are read in full |
-| Files over 1 MB | Counted in the report |
+| The non-ASCII part of a file in an older encoding (Latin-1, Shift JIS and so on) | The file is read as UTF-8 and every byte that is not valid UTF-8 is dropped. UTF-8, UTF-16 and UTF-32 are read in full |
+| The non-ASCII part of a UTF-16 file that has no byte order mark and is not mostly ASCII | UTF-16 without a mark is recognised by its zero bytes. Without enough of them the file is read as UTF-8: the ASCII part is found, the zero bytes are reported under ST005, and the rest is lost |
+| A file with a NUL byte that is not text by its name or its place | Counted as binary and not read. Documents, config files, named agent files and instruction files in an agent's dot-folder are always read. Source code is not on that list, and neither is a file without an ending in a folder that is only called `skills`, `commands` or `agents` |
+| Text in an encoding other than UTF-8, UTF-16 and UTF-32 that also holds control characters | Reported as binary content under a text name (ST005, medium), next to what the other rules find in it, and read for its ASCII part |
+| Files over 1 MB | Named in the report. For documents and agent files the first 1 MB is read and the rest is not. A file that an agent loads whole and on its own is a finding (ST015) when it is over the limit: a named instruction or config file such as `CLAUDE.md` or `.mcp.json`, an instruction file in an agent's dot-folder, the settings file there. Other files that count as agent files are named and not reported: any other JSON or YAML file in such a folder, a text file in a folder that is only called `agents` or `commands`, and `llms.txt`, which is long by design. What lies past the first 1 MB is not checked, and the exit status is 2 for every document or agent file that was read in part, with or without a finding. Any other file over the limit, such as a data file or a bundle, is not read at all: it is named, and the exit status stays as it was |
 | Images, PDFs, office documents, archives | Text inside them is never seen |
-| `node_modules`, `.obsidian`, virtual environments, `vendor`, `dist`, `build`, `target` and similar folders | Skipped unless you pass `--all`, and named in the report. An agent can still open files there |
-| `.git`, other version control folders and tool caches | Skipped unless you pass `--all`, and not named |
+| `node_modules`, `.obsidian`, virtual environments, `vendor`, `dist`, `build`, `target` and similar folders | Skipped unless you pass `--all`, and named in the report. Only the files an agent loads by name are read there: `CLAUDE.md`, `AGENTS.md`, `SKILL.md` and the like, and what sits under `.claude/`, `.cursor/rules/` and similar dot-folders inside the skipped folder. A skipped folder below your own `.claude/` is skipped as well. An agent can still open the other files |
+| `.git` and other version control folders | Not entered unless you pass `--all`, and not named. A `CLAUDE.md` put there by hand is not read |
+| Tool folders and caches such as `.idea`, `.tox` and `__pycache__` | Skipped unless you pass `--all`, and not named. The files an agent loads by name are read there |
 | Lock files and minified files | Skipped unless you pass `--all`, and not counted |
-| Anything behind a symlink | Symlinks are never followed |
+| Anything behind a link that leaves the scanned folder | Never followed. The link is named in the report with its own text, the exit status is 2, and it is a finding (ST015) when it stands where an agent file or folder would. A link that points at nothing outside the folder is reported the same way, so a report does not tell which paths exist on the machine. Links that stay inside the scanned folder are followed. With `--user` the home folder is the boundary for what lies in the agent folders there. One of those folders that is itself a link, such as a `~/.claude/skills` that points out of the home folder, is followed and read wherever it leads: that is the folder the agent uses |
+| A pipe, a socket or a device | Never opened. With the name of an agent file it is named in the report and is a finding (ST015), and the exit status is 2. Under any other name it is passed over |
+| A folder or file that the operating system will not open | Named in the report. The exit status is 2. A file that a rule fails on is named too and does not count as read |
+| A checkout under `.claude/worktrees/` | Read as an ordinary working tree. A `README.md` or `package.json` in it is not agent config, and its `node_modules` is skipped |
 | Files that only exist on another branch, in history, or in a submodule that is not checked out | Only the working folder is read |
 
 ## What never reaches the disk
@@ -144,7 +151,8 @@ subtext reports what is in a file. It does not know what a given agent or model 
 ## The report itself
 
 - Decoded hidden text is printed as plain characters so that you can read it. It was written by whoever hid it. If you hand a report to an agent, the agent reads that text too.
-- Excerpts are cut at 100 characters. The part that matters can be past the cut. Every finding gives a line number, so open the file there. For invisible characters, `subtext reveal` prints the whole line with each one spelled out.
+- Excerpts are cut at 100 characters. The part that matters can be past the cut. Every finding gives a line number, so open the file there. For invisible characters, `subtext reveal` prints the whole line with each one spelled out. It lists a line for anything that does not draw: controls, format characters, private use characters, soft hyphens and blanks. A line whose only oddity is an ordinary no-break or typographic space is not listed.
+- The JSON report holds file names as they are, so that a tool can open the file. `json.dumps` escapes them. A program that prints a path from the JSON has to make it safe itself.
 - Single invisible characters are grouped into one finding per file, so one line in a report can stand for many places.
 - `--exclude` and `--ignore` silence findings for good. There is no baseline file and no way to accept one finding and keep the rule.
 

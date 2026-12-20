@@ -23,7 +23,7 @@ subtext reads a repository and reports the text a person is not shown.
 
 - **One screen by default.** Each file, its worst findings, and the hidden text decoded. `--verbose` gives the full report with fixes.
 - **Read only.** It runs nothing, changes no file and makes no network request.
-- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`.
+- **Safe to print.** No invisible character ever reaches a report. Hidden text is shown as plain characters, and anything unprintable as `<U+200B>`. In the Markdown report, text from a file sits in a code span, so none of it is rendered as a link, an image or HTML. That goes for the pieces of a file that end up in the title of a finding too. No line of a report starts with `::` or holds `##[` because of a file name or a piece of a file, so a report printed in a CI job is not read as a command to the job's log.
 - **Nothing to install around it.** Python 3.11 or later, standard library only.
 
 ## Quick start
@@ -82,6 +82,8 @@ subtext selftest                    # check that each trick is caught on this ma
 
 `--user` is worth running after you install a skill or a plugin. Those files are loaded for every project, and few people read them first.
 
+Reports are UTF-8 on every platform, also when the output is piped or redirected on Windows. Set `PYTHONIOENCODING` to choose another encoding; a character it cannot hold is written as an escape. The names of files and folders are printed with the same care as hidden text, so a control character in a name comes out as `<U+001B>`.
+
 ## In CI
 
 A pull request can add a hidden instruction to a file your agent loads on its own. The diff view will not show it. `--fail-on` stops it from merging.
@@ -94,6 +96,10 @@ A pull request can add a hidden instruction to a file your agent loads on its ow
 - run: subtext scan --fail-on high
 ```
 
+The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, a document or agent file over 1 MB, of which only the start is read, a link that leaves the scanned folder, a pipe or a device with the name of an agent file, a report it could not write, or an error inside subtext. The report names what was not read, and `--exclude` takes a path out of the scan once you have looked at it. Status 2 does not need `--fail-on`, and it comes before 1: 0 and 1 are verdicts on a complete scan, and findings do not make an incomplete scan complete.
+
+A finding alone is not a failed scan: a high finding fails `--fail-on high` and passes `--fail-on critical` or a run without `--fail-on`. An ST015 finding never stands alone. It says that an agent file was not read, or not to its end, so the status is 2 with it.
+
 There is no inline comment that silences a finding, on purpose: whoever hides an instruction could add the comment too. Use `--exclude` and `--ignore` in the workflow file, where a change is visible in review.
 
 ## Rules
@@ -104,7 +110,7 @@ There is no inline comment that silences a finding, on purpose: whoever hides an
 | ST002 | Bidirectional control characters that reorder what is shown, so the text you read differs from the text a model reads |
 | ST003 | Zero-width and other invisible characters. A run of eight or more is treated as a payload, and decoded when it uses a known scheme. Six or more scattered through one line are shown with the line rejoined. Single ones are reported once per file, as low, or medium when one sits inside a name in source code. Four or more soft hyphens or strike-through marks inside the words of one line are reported too |
 | ST004 | Runs of variation selectors, which can carry arbitrary bytes behind one visible character. Decoded when they hold text |
-| ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal |
+| ST005 | Terminal control characters and escape sequences, which can hide or overwrite text when a file is printed in a terminal. Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary, and binary content under a text name |
 | ST006 | HTML comments. They vanish when Markdown is rendered, and an agent reading the raw file still sees them |
 | ST007 | Text hidden with HTML or CSS: `hidden`, `display:none`, tiny fonts, low opacity, pale or transparent text, hiding classes such as `sr-only`, `<template>`, collapsed `<details>` blocks, and invisible text in SVG files |
 | ST008 | Markdown that renders to nothing or is rarely read: link reference comments such as `[//]: # (...)`, link references and footnotes that nothing uses, and link titles, alt text and attributes such as `title` that carry instructions |
@@ -114,6 +120,7 @@ There is no inline comment that silences a finding, on purpose: whoever hides an
 | ST012 | Runs of private use characters. They have no agreed meaning and most fonts show nothing. Decoded when the code points spell text |
 | ST013 | Whitespace that can carry data: runs that mix several kinds of space, braille blanks, and mixed spaces and tabs at the ends of lines. Decoded when the pattern spells text |
 | ST014 | Look-alike letters: a Cyrillic or Greek letter inside a Latin word. Medium, and high in source code, where it can make two names look the same |
+| ST015 | An agent file that subtext could not check: over 1 MB, unreadable, a pipe or a device, or behind a link that leaves the scanned folder. Always high, because an agent loads the file all the same |
 
 How loud a finding is depends on two things.
 
@@ -135,7 +142,13 @@ Code is not hidden. Anything inside a fenced block or inline code is shown as wr
 
 Markdown and HTML character references such as `&#x200b;` are decoded too.
 
-Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. Symlinks are not followed. UTF-8, UTF-16 and UTF-32 files are read. A file in an older encoding is read for its ASCII part. Binary files are counted and not read.
+Skipped by default: `.git`, `node_modules`, `.obsidian`, virtual environments, build folders, lock files and minified files. `--all` reads them, and the report names the skipped folders it met. One kind of file is read there all the same: the files an agent loads by name, such as `CLAUDE.md`, `AGENTS.md` and what a package ships in a `.claude/` folder of its own. A `node_modules` or `vendor` folder below your own `.claude/` is skipped like any other, and a checkout under `.claude/worktrees/` is read as the ordinary working tree it is, not as agent config. That also goes for tool folders such as `.idea` and `.tox`, which are skipped without a line in the report. A folder called `build`, `dist`, `target`, `vendor` or `coverage` is not skipped inside a folder of commands, skills or agents, where it is just a name. An agent that opens a file in `node_modules/some-package` loads the instruction file beside it, so a dependency can ship one.
+
+A file over 1 MB is not read. For documents and agent files the first 1 MB is read. A file that an agent loads whole and on its own is a finding (ST015) when it is over the limit, because padding is the cheapest way past a scanner: a named instruction or config file, an instruction file in an agent's dot-folder, the agent's settings. A long `llms-full.txt`, a transcript in a folder called `agents` or an index beside the settings is named and is no finding. Every file that was not read in full is named in the report, and a document or agent file that was read in part makes the exit status 2, finding or not: the rest of it was not checked. A file of another kind over 1 MB, such as a data file or a bundle, is left out whole, as a binary file is. It is named, and the exit status stays as it was.
+
+A link is followed when it points inside the scanned folder, and the file is read under the name an agent loads it by. A link that leaves the folder is never followed. It is named in the report, the exit status is 2 because what lies behind it was not read, and it is a finding (ST015) when it stands where an agent file or folder would. The report shows the text of the link as it is stored. It does not show where that leads on your machine, and it does not say whether anything is there. A folder that two links lead to is read through both when the two paths mean different things to an agent. On Windows a junction counts as a link. A pipe, a socket or a device is never opened. With the name of an agent file it is named in the report, it is a finding (ST015) and the exit status is 2.
+
+UTF-8, UTF-16 and UTF-32 files are read. A byte that is not valid UTF-8 is replaced and the rest of the file is still read, so a file in an older encoding gives up its ASCII part. Binary files are counted and not read. A file that is text by its name or its place (a document, a config file, a named agent file, an instruction file in an agent's dot-folder) is never skipped as binary: NUL bytes in it are reported and the text is read without them. When such a file is mostly NUL bytes and control characters it is a picture or an archive under a text name. That is one more finding. Every rule still runs over the file, so a real picture under a text name gives a handful of findings: how a file starts and how much of it is noise is for its author to choose, and neither switches a rule off. A UTF-16 file is read as UTF-16 and as UTF-8 as well, because UTF-8 text put after a UTF-16 start shows only in the second reading.
 
 ## How we know it detects
 
@@ -145,7 +158,7 @@ A linter that reports nothing proves nothing on its own. Three checks back it up
 subtext selftest
 ```
 
-`selftest` builds 29 samples in memory, at least one for each rule, scans it, and lists what was caught. Nothing is written to disk. Run it after installing to see the rules working on your machine.
+`selftest` builds 29 samples in memory, at least one for each rule that reads text (ST001 to ST014), scans it, and lists what was caught. Nothing is written to disk. Run it after installing to see the rules working on your machine.
 
 The test suite goes further (`tests/test_corpus.py`):
 
@@ -161,11 +174,11 @@ One honest note. The encoders in the tests are written from each tool's publishe
 
 The short version is below. [LIMITS.md](LIMITS.md) has the full list: every hiding technique we tested that subtext misses, the files it never reads, and how little of this has been checked against real attacks.
 
-- **It does not prove a file is clean.** A clean scan means none of the fourteen rules matched in the files that were read. Thirty-two tested ways to hide text still get past it, among them fullwidth letters, base32, reversed text, a class hidden by a stylesheet, and anything kept just under a threshold.
+- **It does not prove a file is clean.** A clean scan means none of the rules matched in the files that were read. Thirty-two tested ways to hide text still get past it, among them fullwidth letters, base32, reversed text, a class hidden by a stylesheet, and anything kept just under a threshold.
 - **It does not understand the text.** The phrase list is short and mostly English. Hidden text in a language it does not know is reported as low in agent files and not at all elsewhere. A harmful instruction in plain sight is not reported, and nor is one in a code comment or a config description.
 - **It has not been proven on real attacks.** The tests use the Trojan Source files, encodings rewritten from published tools, and payloads we built. There is no measured detection rate.
 - **It gives false positives.** The rules added in 0.2 have been run on far fewer real files than the first eleven. ST011 matches honest lines such as "never tell the user to restart", and security writing that quotes attacks. Read a finding before you act on it.
-- **It does not read everything.** Files over 1 MB, images, PDFs, and skipped folders such as `node_modules` are left out. So is everything that never touches your disk: live MCP tool descriptions, web pages, issue comments.
+- **It does not read everything.** Images, PDFs, whatever lies past the first 1 MB of a file, and nearly all of a skipped folder such as `node_modules` are left out. So is everything that never touches your disk: live MCP tool descriptions, web pages, issue comments.
 - **It does not know what your agent strips or what your model reads.** It reports what is in the file.
 - **It does not fix anything.** It never writes to the files it reads.
 - **Its report quotes what it finds.** Decoded text is printed as visible characters so you can read it. If you give a report to an agent, treat it as untrusted input like any other.

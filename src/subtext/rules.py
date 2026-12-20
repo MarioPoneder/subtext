@@ -18,7 +18,8 @@ RULES: dict[str, tuple[str, str]] = {
         "Delete the selectors that follow the visible character.",
     ),
     "ST005": (
-        "Terminal control characters and escape sequences, which can hide or overwrite text when the file is printed in a terminal",
+        "Terminal control characters and escape sequences, which can hide or overwrite text when the file is printed in a terminal. "
+        "Also NUL bytes in a text file, which make git, grep and diff views treat the whole file as binary, and binary content under a text name",
         "Delete them. Text files do not need them.",
     ),
     "ST006": (
@@ -56,5 +57,9 @@ RULES: dict[str, tuple[str, str]] = {
     "ST014": (
         "Look-alike letters: a Cyrillic or Greek letter inside a Latin word",
         "Retype the word in one alphabet.",
+    ),
+    "ST015": (
+        "An agent file that subtext could not check: over 1 MB, unreadable, a pipe or a device, or behind a link that leaves the scanned folder",
+        "Find out why the file is like this. Shorten it, fix its permissions, or scan the folder the link points to.",
     ),
 }

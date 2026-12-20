@@ -2,28 +2,23 @@
 
 from __future__ import annotations
 
-import re
+import unicodedata
 
-from .unicode_rules import SUSPECT, _decode_tags, _is_tag
-
-
-_SPACE = re.compile(r"[^\S ]")
+from .unicode_rules import _decode_tags, _is_tag
+from .util import _printable, spell
 
 
-def _spell(run: str) -> str:
-    out: list[str] = []
-    tags = ""
-    for ch in run:
-        if _is_tag(ord(ch)):
-            tags += ch
-            continue
-        if tags:
-            out.append(f"<TAGS:{_decode_tags(tags)}>")
-            tags = ""
-        out.append(f"<U+{ord(ch):04X}>")
-    if tags:
-        out.append(f"<TAGS:{_decode_tags(tags)}>")
-    return "".join(out)
+def _hidden(ch: str) -> bool:
+    """True for a character that is reason enough to show its line.
+
+    Anything that does not draw: controls, format characters, private use, unassigned code
+    points, lone surrogates, line and paragraph separators and the blank characters in util.
+    An ordinary no-break or typographic space is not a reason by itself, since prose is full
+    of them, but it is spelled out once the line is shown.
+    """
+    if ch in " \t" or _printable(ch):
+        return False
+    return unicodedata.category(ch) != "Zs"
 
 
 def reveal(text: str) -> str:
@@ -32,9 +27,21 @@ def reveal(text: str) -> str:
     for no, line in enumerate(text.split("\n"), 1):
         if line.endswith("\r"):
             line = line[:-1]
-        if no == 1 and line.startswith("\ufeff"):
+        if no == 1 and line.startswith(chr(0xFEFF)):
             line = line[1:]
-        if SUSPECT.search(line):
-            shown = SUSPECT.sub(lambda m: _spell(m.group(0)), line)
-            out.append(f"{no}: " + _SPACE.sub(" ", shown))
+        if (line.isascii() and line.isprintable()) or not any(_hidden(ch) for ch in line):
+            continue
+        shown: list[str] = []
+        tags = ""
+        for ch in line:
+            if _is_tag(ord(ch)):
+                tags += ch
+                continue
+            if tags:
+                shown.append(f"<TAGS:{_decode_tags(tags)}>")
+                tags = ""
+            shown.append(" " if ch == "\t" else ch if ch == " " or _printable(ch) else spell(ch))
+        if tags:
+            shown.append(f"<TAGS:{_decode_tags(tags)}>")
+        out.append(f"{no}: " + "".join(shown))
     return "\n".join(out) + ("\n" if out else "")
