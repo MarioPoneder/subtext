@@ -2,15 +2,20 @@
 
 Shaped for GitHub's reading of SARIF: every rule carries the descriptions it asks for,
 every result carries a fingerprint that survives a change of line number, and paths are
-relative URIs. The severity of a subtext finding depends on the finding and not only on
-the rule, and GitHub takes the security severity from the rule, so each rule is listed
-once for each severity it was found at, as `ST006/high`.
+relative URIs.
+
+A rule has one id, such as `ST006`, whatever the severity of a finding. GitHub tells
+alerts apart by rule id, so an id with the severity in it would close an alert and open
+a new one each time a severity changed. The severity of a finding is in its `level` and
+its `properties`. GitHub takes the security severity from the rule and not from the
+result, so a rule carries the highest severity it was found at in this run.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 from urllib.parse import quote
 
 from .model import Report, Severity
@@ -26,13 +31,42 @@ _REASON = {"large": "is over 1 MB", "unreadable": "could not be opened", "failed
            "link": "is a link out of the scanned folder", "broken link": "is a link to nothing"}
 
 
-def _uri(path: str) -> str:
-    """A relative URI for a path as subtext reports it. Any byte outside the unreserved set is percent-encoded."""
+_DRIVE = re.compile(r"[A-Za-z]:")
+_MARKUP = re.compile(r"[\\\[\]<]")
+
+
+def _plain(text: str) -> str:
+    """Text for a SARIF message, which a viewer may render: `[text](target)` is a link there, and GitHub reads Markdown.
+
+    A backslash before a bracket or a backslash is how SARIF spells the character itself. The same before "<"
+    keeps a tag or an autolink copied from a scanned file from being one.
+    """
+    return _MARKUP.sub(lambda m: "\\" + m.group(0), text)
+
+
+def _uri(path: str, base: str = "") -> str:
+    """A relative URI for a path as subtext reports it. Any byte outside the unreserved set is percent-encoded.
+
+    The path of a file under the scanned folder is already relative to it. Other names come from outside: the
+    name given to standard input with --as, a root given as an absolute path, a file under the home folder. Such
+    a name is made relative to base when it lies under it, and otherwise loses what makes it point elsewhere:
+    the leading slash or drive, every "." and "..", and a leading "~". What is left names no file outside
+    the checkout, and the message still shows the path as subtext reports it.
+    """
+    base = base.replace(os.sep, "/").rstrip("/")
+    if base and path.startswith(base + "/"):
+        path = path[len(base) + 1:]
+    parts = [p for p in path.split("/") if p not in ("", ".", "..")]
+    if parts and _DRIVE.fullmatch(parts[0]):
+        parts = parts[1:]
+    if parts and parts[0] == "~":
+        parts[0] = "user-home"
+    path = "/".join(parts) or "standard-input"
     try:
         raw = os.fsencode(path)
     except UnicodeEncodeError:  # a lone surrogate that did not come from a file name on this system
         raw = path.encode("utf-8", "surrogatepass")
-    return quote(raw, safe="/~")
+    return quote(raw, safe="/")
 
 
 def _fingerprint(rule: str, path: str, title: str, excerpt: str, nth: int) -> str:
@@ -41,19 +75,21 @@ def _fingerprint(rule: str, path: str, title: str, excerpt: str, nth: int) -> st
     return f"{digest[:16]}:{nth}"
 
 
-def render_sarif(report: Report) -> dict:
+def render_sarif(report: Report, base: str | None = None) -> dict:
+    """base is the folder that absolute paths are made relative to: the working folder unless given."""
+    base = os.getcwd() if base is None else base
     rules: list[dict] = []
-    index: dict[tuple[str, Severity], int] = {}
+    index: dict[str, int] = {}
     results: list[dict] = []
     seen: dict[tuple[str, str, str, str], int] = {}
     for f in sorted(report.findings, key=lambda f: -f.severity.rank)[:MAX_RESULTS]:
-        key = (f.rule, f.severity)
-        if key not in index:
+        if f.rule not in index:
+            # Sorted by severity, so the first finding of a rule is its highest in this run.
             what, fix = RULES[f.rule]
-            index[key] = len(rules)
+            index[f.rule] = len(rules)
             rules.append({
-                "id": f"{f.rule}/{f.severity.value}",
-                "name": f"{f.rule} {f.severity.value}",
+                "id": f.rule,
+                "name": f.rule,
                 "shortDescription": {"text": what.split(". ")[0][:1000]},
                 "fullDescription": {"text": what[:1000]},
                 "help": {"text": f"{what}.\n\nFix: {fix}"},
@@ -66,21 +102,21 @@ def render_sarif(report: Report) -> dict:
         if f.col:
             region["startColumn"] = f.col
         results.append({
-            "ruleId": f"{f.rule}/{f.severity.value}",
-            "ruleIndex": index[key],
+            "ruleId": f.rule,
+            "ruleIndex": index[f.rule],
             "level": _LEVEL[f.severity],
-            "message": {"text": f.headline + (f". {f.detail}" if f.detail else "")},
+            "message": {"text": _plain(f"{f.severity.value.capitalize()}. {f.headline}" + (f". {f.detail}" if f.detail else ""))},
             "locations": [{"physicalLocation": {
-                "artifactLocation": {"uri": _uri(f.path), "uriBaseId": "%SRCROOT%"},
+                "artifactLocation": {"uri": _uri(f.path, base), "uriBaseId": "%SRCROOT%"},
                 "region": region,
             }}],
             "partialFingerprints": {"primaryLocationLineHash": _fingerprint(*same, seen[same])},
-            "properties": {"severity": f.severity.value, "count": f.count},
+            "properties": {"severity": f.severity.value, "security-severity": _SCORE[f.severity], "count": f.count},
         })
     notes = [{
         "level": "error" if reason in ("unreadable", "failed") else "warning",
-        "message": {"text": f"Not read: {safe(path)} {_REASON.get(reason, reason)}" + (f" ({safe(note)})" if note else "")},
-        "locations": [{"physicalLocation": {"artifactLocation": {"uri": _uri(path), "uriBaseId": "%SRCROOT%"}}}],
+        "message": {"text": _plain(f"Not read: {safe(path)} {_REASON.get(reason, reason)}" + (f" ({safe(note)})" if note else ""))},
+        "locations": [{"physicalLocation": {"artifactLocation": {"uri": _uri(path, base), "uriBaseId": "%SRCROOT%"}}}],
     } for path, reason, note in report.not_read]
     if len(report.findings) > MAX_RESULTS:
         notes.append({"level": "warning", "message": {
