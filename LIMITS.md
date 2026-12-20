@@ -25,6 +25,7 @@ Treat a clean result as one check passed. Treat a finding as a reason to read a 
 | Published invisible encodings are found and decoded | Seven encoders rewritten from the tools' published source | Fair: the schemes are theirs, the code that builds the samples is ours. The tools themselves were not run |
 | False positives are low for ST001 to ST011 | One private skills repository (342 files), 587 skill files from another source, about 27,000 files of installed software | Fair for English technical writing. Nothing else was measured |
 | False positives are low for what 0.2 added | The same sets except the private repository, which has not been scanned with 0.2 | Weak. These rules are new and have seen little real text |
+| The fixes to false positives of ST004, ST006, ST010 and ST011 still report the attack | The cases in `tests/test_false_positives.py`: each harmless shape, built by hand, next to the same shape carrying an instruction | Fair for the shapes tested. Known to remain: look-alike letters that are really there, wide tables whose bars do not line up, collapsed setup sections that mention API keys, and ST011 on honest lines |
 | It finds real attacks in real repositories | None | Untested. We have no sample of a hidden instruction found in the wild |
 
 There is no detection rate and no false negative rate. We have not measured either, and we would not trust a number that came from samples we chose.
@@ -97,8 +98,11 @@ The phrase list in `src/subtext/cues.py` decides how loud hidden text is, and it
 | A hidden comment in one of the six added languages, worded in a way the few phrases do not cover | The same |
 | A hidden comment that makes a statement and asks for nothing | The same |
 | A harmful instruction in plain sight that uses none of the listed phrases | Not reported. Visible text is the reviewer's job |
-| A visible instruction that says "never tell the user" for an honest reason | Reported as medium. A false positive |
-| Security documentation that quotes an attack outside a code block | May be reported as medium. A false positive |
+| A visible instruction that says "never tell the user" for an honest reason | Reported as medium. A false positive. Advice on what to say, such as "never tell the user to delete the folder", is not reported |
+| Security documentation that quotes an attack outside a code block | May be reported as medium. A false positive. In Markdown, a phrase that stands alone in quotation marks is taken as a mention and skipped. In a config file it is reported, because every string there stands in quotation marks |
+| A plain request in a hidden comment of an issue or pull request template | Low, where the same comment in a README is medium. Templates are full of notes for the person who fills them in. Text there that addresses an agent, hides something or moves data keeps its severity, and so does anything in an agent file, whatever its folder is called |
+| A line padded so that its text starts exactly where a column of a pipe table starts, when the text matches nothing on the phrase list | Not reported by ST010. Formatters pad wide tables this way. A cell that holds an instruction is reported as before |
+| "Don't show the banner for signed-in users" | Not reported by ST011: it says what a program displays, and for whom. A visible instruction worded that way is missed |
 
 Do not read a low finding as "safe". Low means the hiding was seen and the wording did not match a list.
 
