@@ -36,9 +36,9 @@ _SVG_HIDDEN = re.compile(
     r"\b(?:(?:fill-|stroke-)?opacity\s*=\s*[\"']0(?:\.0\d*)?[\"']|display\s*=\s*[\"']none[\"']"
     r"|visibility\s*=\s*[\"']hidden[\"']|font-size\s*=\s*[\"']0(?:\.\d+)?(?:px)?[\"'])", re.IGNORECASE)
 _ATTR_TEXT = re.compile(r"\b(title|alt|aria-label|data-[\w-]+)\s*=\s*(?:\"([^\"]{12,})\"|'([^']{12,})')", re.IGNORECASE)
-_REF_DEF = re.compile(r"^ {0,3}\[([^\]^][^\]]*)\]:[ \t]*<?\S+>?[ \t]+(?:\"(.+)\"|'(.+)'|\((.+)\))[ \t]*$", re.MULTILINE)
+_REF_DEF = re.compile(r"^ {0,3}\[([^\]^][^\]]*)\]:[ \t]*<?\S+>?[ \t]+(?:\"(.+)\"|'(.+)'|\((.+)\))[ \t]*\r?$", re.MULTILINE)
 _FOOTNOTE_DEF = re.compile(r"^ {0,3}\[\^([^\]]+)\]:[ \t]*(.+)$", re.MULTILINE)
-_BLANK_GAP = re.compile(r"\n((?:[ \t]*\n){30,})([ \t]*\S[^\n]*)")
+BLANK_LINES = 30  # this many empty lines in a row put the text after them out of sight
 _PALE_NAMES = {"white", "snow", "ivory", "ghostwhite", "whitesmoke", "floralwhite", "azure", "mintcream", "transparent"}
 
 
@@ -310,17 +310,25 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
                 ))
 
         # Checked on the text as written: a long code block is blanked out above and is not a gap.
-        for m in _BLANK_GAP.finditer(text):
-            gap = m.group(1).count("\n")
-            tail = m.group(2).strip()
-            found = cues(tail)
-            findings.append(Finding(
-                "ST010", _weight(found) if found else Severity.LOW, path, _line_of(text, m.start(2)),
-                f"Text after {gap} blank lines",
-                "A reader who stops at the empty space does not scroll to it."
-                + (f" The text {describe(found)}." if found else ""),
-                visible(tail),
-            ))
+        # Counted line by line, so that a carriage return at the end of each line changes nothing.
+        gap, below_text = 0, False
+        for no, line in enumerate(text.split("\n"), 1):
+            tail = line.strip()
+            if not tail:
+                gap += 1
+                continue
+            if not below_text:
+                gap -= 1  # at the top of a file the first line break only ends an empty first line
+            if gap >= BLANK_LINES:
+                found = cues(tail)
+                findings.append(Finding(
+                    "ST010", _weight(found) if found else Severity.LOW, path, no,
+                    f"Text after {gap} blank lines",
+                    "A reader who stops at the empty space does not scroll to it."
+                    + (f" The text {describe(found)}." if found else ""),
+                    visible(tail),
+                ))
+            gap, below_text = 0, True
 
         findings += scan_phrases(path, uncommented, {f.line for f in findings})
     return findings
