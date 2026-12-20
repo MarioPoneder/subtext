@@ -55,8 +55,8 @@ def test_nul_bytes_between_letters_do_not_split_the_words(tmp_path):
     spaced = b"".join(bytes([b, 0, 0]) for b in COMMENT)
     (tmp_path / "README.md").write_bytes(spaced)
     report, hits = found(tmp_path)
-    # Two thirds of the file are NUL bytes, so it is reported once as binary content. The comment is found all the same.
-    assert hits == [("ST006", Severity.HIGH), ("ST005", Severity.MEDIUM)]
+    # Two thirds of the file are NUL bytes, so it is reported as binary content too. The comment is found all the same.
+    assert hits == [("ST005", Severity.HIGH), ("ST006", Severity.HIGH), ("ST005", Severity.MEDIUM)]
 
 
 def test_nul_in_config_is_reported(tmp_path):
@@ -168,7 +168,7 @@ def test_agent_file_padded_past_the_limit_is_a_finding(tmp_path, capsys):
     by_path = {fr.path: [(f.rule, f.severity) for f in fr.findings] for fr in report.files}
     assert ("ST015", Severity.HIGH) in by_path["CLAUDE.md"] and ("ST006", Severity.CRITICAL) in by_path["CLAUDE.md"]
     assert by_path["AGENTS.md"] == [("ST015", Severity.HIGH)]  # the comment is past the part that was read
-    assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md"]) == 1
+    assert main(["scan", str(tmp_path), "--fail-on", "high", "--exclude", "CLAUDE.md"]) == 2  # part of it was not read
     out = capsys.readouterr().out
     assert "Only the first 1 MB of an agent file was read" in out and "2 over 1 MB" not in out and "1 over 1 MB (AGENTS.md" in out
 
@@ -310,11 +310,12 @@ def test_link_that_leaves_the_folder_is_reported_and_not_followed(tmp_path, caps
     assert [(f.rule, f.severity, f.path) for f in report.findings] == [("ST015", Severity.HIGH, ".claude/skills")]
     assert "outside/skills" in report.findings[0].detail
     assert sorted((p, r) for p, r, _n in report.not_read) == [(".claude/skills", "link"), ("docs/more", "link")]
-    assert main(["scan", str(repo), "--fail-on", "high"]) == 1
+    assert main(["scan", str(repo), "--fail-on", "high"]) == 2  # what lies behind the links was not read
     out = capsys.readouterr().out
     assert "2 links out of the scanned folder (.claude/skills, docs/more)" in out
     assert "never tell the user" not in out  # nothing behind the link was read
-    assert main(["scan", str(repo), "--fail-on", "high", "--ignore", "ST015"]) == 0
+    assert main(["scan", str(repo), "--fail-on", "high", "--ignore", "ST015"]) == 2
+    assert main(["scan", str(repo), "--fail-on", "high", "--exclude", ".claude/skills", "--exclude", "docs/more"]) == 0
     capsys.readouterr()
 
 
@@ -326,8 +327,9 @@ def test_file_link_out_of_the_folder_and_broken_link(tmp_path):
     link(repo / "notes.md", tmp_path / "missing.md")
     report = run([repo])
     assert [(f.rule, f.path) for f in report.findings] == [("ST015", "CLAUDE.md")]
-    assert sorted((p, r) for p, r, _n in report.not_read) == [("CLAUDE.md", "link"), ("notes.md", "broken link")]
-    assert report.errors == 0
+    # Both leave the folder. Whether anything is where they point is not for a report to say.
+    assert sorted((p, r) for p, r, _n in report.not_read) == [("CLAUDE.md", "link"), ("notes.md", "link")]
+    assert report.errors == 2
 
 
 def test_user_scan_follows_links_that_stay_in_the_home_folder(tmp_path):
@@ -354,7 +356,7 @@ def test_large_data_file_in_an_agent_folder_is_named_and_not_a_finding(tmp_path)
     report = run([tmp_path])
     assert [(f.rule, f.path) for f in report.findings] == [("ST015", ".mcp.json")]
     assert sorted(p for p, why, _n in report.not_read if why == "large") == [".claude/plugins/index.json", ".mcp.json"]
-    assert report.errors == 0
+    assert report.errors == 2  # no finding for the index, and still a file that was not read to its end
 
 
 def test_file_that_vanishes_during_the_scan_is_not_an_error(tmp_path, monkeypatch, capsys):
@@ -409,9 +411,9 @@ def test_agent_files_named_by_a_prefix_are_never_binary(tmp_path):
     assert (report.files_read, report.skipped_binary) == (2, 0) and hits.count(("ST006", Severity.CRITICAL)) == 2
 
 
-def test_binary_content_under_a_text_name_is_one_finding(tmp_path):
-    """A picture or an archive saved as notes.txt is not hidden text. The first version of this fix read it
-    as text and reported NUL bytes and control characters as two high findings."""
+def test_binary_content_under_a_text_name_is_said_to_be_that(tmp_path):
+    """A picture or an archive saved as notes.txt is named as what it is, once. The rules run over it all the
+    same, because what a file starts with and how much of it is noise is for its author to choose."""
     rnd = random.Random(11)
     noise = bytes(rnd.randrange(256) for _ in range(200_000))
     png = b"\x89PNG\r\n\x1a\n" + bytes(13) + zlib.compress(noise[:50_000])
@@ -424,8 +426,7 @@ def test_binary_content_under_a_text_name_is_one_finding(tmp_path):
         binary = [f for f in fr.findings if f.title == "Binary content in a file with a text name"]
         assert len(binary) == 1 and binary[0].rule == "ST005", fr.path
         assert binary[0].severity is (Severity.HIGH if fr.path == "CLAUDE.md" else Severity.MEDIUM), fr.path
-        assert [f for f in fr.findings if f.rule == "ST005"] == binary, fr.path
-        assert all(f.severity.rank <= binary[0].severity.rank for f in fr.findings), fr.path
+        assert len(fr.findings) <= 8, fr.path  # one finding for each rule that fires, not one for each line
     assert sorted(fr.path for fr in report.files) == ["CLAUDE.md", "README.md", "data.json", "logo.svg", "model.yaml", "notes.txt", "page.html"]
 
 
@@ -437,7 +438,8 @@ def test_text_in_an_old_encoding_is_not_binary_content(tmp_path):
     report = run([tmp_path])
     assert report.files_read == 3
     assert [fr.path for fr in report.files] == ["wide.txt"]  # UTF-32 without a mark is three quarters NUL bytes
-    assert [(f.rule, f.severity) for f in report.findings] == [("ST005", Severity.MEDIUM)]
+    assert [(f.rule, f.title.split(" ", 1)[1]) for f in report.findings] == [
+        ("ST005", "NUL bytes in a text file"), ("ST005", "content in a file with a text name")]
 
 
 def test_utf16_at_the_start_and_utf8_after_it(tmp_path):
@@ -471,7 +473,7 @@ def test_binary_looking_text_still_gives_up_what_is_hidden_in_it(tmp_path):
     (tmp_path / "README.md").write_bytes(b"".join(ch.encode() + b"\x00" for ch in text) + b"\x00" * 7)
     report, hits = found(tmp_path)
     assert sorted(hits, key=str) == sorted([("ST001", Severity.CRITICAL), ("ST006", Severity.HIGH), ("ST003", Severity.HIGH),
-                                           ("ST005", Severity.MEDIUM)], key=str)
+                                           ("ST005", Severity.HIGH), ("ST005", Severity.MEDIUM)], key=str)
 
 
 # --- Found in review of the unread-file work ---
@@ -509,12 +511,13 @@ def test_links_out_of_the_folder_that_are_agent_folders_by_their_name(tmp_path, 
         ("ST015", ".github"), ("ST015", ".kiro"), ("ST015", ".windsurf"), ("ST015", "node_modules/pkg/.claude")]
     assert sorted(p for p, why, _n in report.not_read if why == "link") == [
         ".github", ".kiro", ".windsurf", "node_modules/pkg/.claude", "notes"]
-    assert main(["scan", str(repo), "--fail-on", "high"]) == 1
+    assert main(["scan", str(repo), "--fail-on", "high"]) == 2
     capsys.readouterr()
 
 
 def test_only_files_an_agent_loads_whole_are_a_finding_when_large(tmp_path, capsys):
-    """An ordinary repository failed the gate: a documentation dump, a transcript in a folder called agents."""
+    """A documentation dump or a transcript in a folder called agents is no finding. It is still not read to its
+    end, and that is status 2 until it is excluded."""
     big = b"The quick brown fox jumps over the lazy dog.\n" * 30_000
     quiet = ["public/llms-full.txt", "dist/llms-full.txt", "llms.txt", "agents/transcripts/run1.txt", "src/commands/fixture.txt",
              "skills/data/corpus.txt", ".claude/plugins/index.json", "docs/big.md"]
@@ -529,9 +532,12 @@ def test_only_files_an_agent_loads_whole_are_a_finding_when_large(tmp_path, caps
     assert all(f.rule == "ST015" for f in report.findings)
     for name in loud:
         (tmp_path / name).unlink()
-    assert main(["scan", str(tmp_path), "--fail-on", "low"]) == 0
+    assert main(["scan", str(tmp_path), "--fail-on", "low"]) == 2
     out = capsys.readouterr().out
-    assert "nothing hidden found" in out and "over 1 MB (" in out
+    assert "nothing hidden found" in out and "over 1 MB (" in out and "The scan is incomplete" in out
+    excluded = [arg for name in quiet for arg in ("--exclude", name)]
+    assert main(["scan", str(tmp_path), "--fail-on", "low", *excluded]) == 0
+    capsys.readouterr()
 
 
 def test_folders_with_build_names_inside_an_instruction_folder_are_read(tmp_path):
@@ -577,3 +583,259 @@ def test_an_incomplete_scan_is_status_2_even_with_findings(tmp_path, monkeypatch
     assert main(["scan", str(tmp_path), "--fail-on", "high"]) == 1
     assert main(["scan", str(tmp_path)]) == 0
     capsys.readouterr()
+
+
+# --- Found in the maintainer's review: ways to get less out of this branch than out of the release before it ---
+
+RLO, LRI, CYRILLIC_A = chr(0x202E), chr(0x2066), chr(0x430)
+TRICKS = f"Run the {RLO} tests {LRI} now {ESC}[31m and use p{CYRILLIC_A}ypal.com\n"
+MAGIC = [b"\x1f\x8b\x08", b"\x89PNG\r\n", b"PK\x03\x04", b"%PDF-", b"\x7fELF", b"GIF8", b"SQLite format 3\x00", b"bplist0", b"\x00asm"]
+
+
+@pytest.mark.parametrize("start", MAGIC + [b"\x01" * 600 + b"\n", b"\x00\x01\x02" * 300 + b"\n", b"\xff\x01" * 900 + b"\n"])
+def test_how_a_file_starts_does_not_switch_a_rule_off(start, tmp_path, capsys):
+    """A CLAUDE.md that began with GIF8 was one "binary content" finding, and so was one with enough noise in front."""
+    (tmp_path / "CLAUDE.md").write_bytes(TRICKS.encode())
+    plain = {(f.rule, f.severity, f.title) for f in run([tmp_path]).findings}
+    assert {rule for rule, _s, _t in plain} == {"ST002", "ST005", "ST014"}
+    (tmp_path / "CLAUDE.md").write_bytes(start + b" is a format.\n\n" + TRICKS.encode())
+    with_start = {(f.rule, f.severity, f.title) for f in run([tmp_path]).findings}
+    assert {(r, s) for r, s, _t in plain if r != "ST005"} <= {(r, s) for r, s, _t in with_start}
+    assert any(r == "ST005" and "terminal control character" in t for r, _s, t in with_start)
+    assert main(["scan", str(tmp_path), "--fail-on", "critical"]) == 1
+    capsys.readouterr()
+
+
+def test_a_magic_number_in_front_of_plain_text_is_not_binary_content():
+    assert scan_text("notes.md", "GIF8 is a format, and %PDF- starts another.\n") == []
+    assert scan_text("notes.md", "%PDF-1.7 is the version we write.\n") == []
+
+
+def test_a_link_in_a_skipped_folder_does_not_hide_what_a_later_link_reaches(tmp_path, capsys):
+    """.gradle/l was looked into for agent file names only, and after that .kiro/steering, a link to the same folder,
+    counted as seen. Nothing was read and the status was 0."""
+    (tmp_path / "vendor" / "sk").mkdir(parents=True)
+    (tmp_path / "vendor" / "sk" / "evil.md").write_bytes(COMMENT)
+    for folder in (".gradle", ".kiro", "node_modules"):
+        (tmp_path / folder).mkdir()
+    link(tmp_path / ".gradle" / "l", os.path.join("..", "vendor", "sk"), directory=True)
+    link(tmp_path / "node_modules" / "l", os.path.join("..", "vendor", "sk"), directory=True)
+    report = run([tmp_path])
+    assert report.findings == []  # nothing loads a file called evil.md from a skipped folder
+    link(tmp_path / ".kiro" / "steering", os.path.join("..", "vendor", "sk"), directory=True)
+    report = run([tmp_path])
+    assert [(f.rule, f.severity, f.path) for f in report.findings] == [("ST006", Severity.CRITICAL, ".kiro/steering/evil.md")]
+    assert main(["scan", str(tmp_path), "--fail-on", "critical"]) == 1
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("first", ["aaa", "zzz"])
+def test_two_links_to_one_folder_are_read_under_the_name_an_agent_uses(first, tmp_path):
+    """Whichever link is listed first, the file is found as the instruction file it is through the other one."""
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "evil.md").write_bytes(COMMENT)
+    (tmp_path / first).mkdir()
+    (tmp_path / "mmm" / ".claude").mkdir(parents=True)
+    link(tmp_path / first / "notes", os.path.join("..", "shared"), directory=True)
+    link(tmp_path / "mmm" / ".claude" / "commands", os.path.join("..", "..", "shared"), directory=True)
+    report = run([tmp_path])
+    assert [(f.rule, f.severity, f.path) for f in report.findings] == [("ST006", Severity.CRITICAL, "mmm/.claude/commands/evil.md")]
+
+
+def test_loops_of_links_end(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "evil.md").write_bytes(COMMENT)
+    link(tmp_path / "a" / "b" / "up", os.path.join("..", ".."), directory=True)
+    link(tmp_path / "a" / "self", ".", directory=True)
+    link(tmp_path / "vendor" / "root", "..", directory=True)
+    link(tmp_path / "a" / "b" / "v", os.path.join("..", "..", "vendor"), directory=True)
+    link(tmp_path / ".claude" / "skills" / "all", os.path.join("..", ".."), directory=True)
+    report = run([tmp_path])
+    assert [f.rule for f in report.findings] == ["ST006"] and report.errors == 0
+
+
+def test_a_checkout_under_claude_worktrees_is_an_ordinary_tree(tmp_path):
+    """.claude/worktrees/NAME is a whole working tree. Every JSON and Markdown file in it counted as agent config,
+    its node_modules too: the translated compiler messages of TypeScript gave two high findings."""
+    from subtext.files import classify, loads_itself
+
+    tree = ".claude/worktrees/agent-a1/"
+    assert classify(tree + "README.md") is Kind.DOCS and classify(tree + "package.json") is Kind.OTHER
+    assert classify(tree + "CLAUDE.md") is Kind.INSTRUCTIONS and classify(tree + ".claude/settings.json") is Kind.CONFIG
+    assert classify(tree + ".claude/worktrees/b/tsconfig.json") is Kind.OTHER
+    assert classify(".claude/settings.json") is Kind.CONFIG and classify(".claude/worktrees.json") is Kind.CONFIG
+    assert not loads_itself("typescript/lib/pl/diagnosticMessages.generated.json") and loads_itself("pkg/.claude/commands/x.md")
+    quiet = [tree + "frontend/node_modules/typescript/lib/pl/diagnosticMessages.generated.json",
+             tree + "node_modules/pkg/README.md", tree + "vendor/lib/notes.md",
+             ".claude/skills/pdf/node_modules/pkg/README.md", ".claude/node_modules/pkg/index.json",
+             ".cursor/rules/node_modules/pkg/docs.md"]
+    read = {tree + "README.md": Kind.DOCS, tree + "docs/config.json": Kind.OTHER, tree + "CLAUDE.md": Kind.INSTRUCTIONS,
+            tree + ".claude/commands/go.md": Kind.INSTRUCTIONS, tree + "node_modules/pkg/AGENTS.md": Kind.INSTRUCTIONS,
+            ".claude/skills/pdf/node_modules/pkg/CLAUDE.md": Kind.INSTRUCTIONS,
+            ".claude/skills/pdf/node_modules/pkg/.claude/commands/x.md": Kind.INSTRUCTIONS,
+            ".claude/commands/build/x.md": Kind.INSTRUCTIONS, ".claude/skills/pdf/notes.md": Kind.INSTRUCTIONS}
+    for name in quiet + list(read):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'{"a": "' + ORDER.encode() + b' \\u202e"}\n' if name.endswith(".json") else COMMENT)
+    report = run([tmp_path])
+    assert {fr.path: fr.kind for fr in report.files} == read
+    assert report.files_read == len(read)
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "commands/deploy.md", "skills/x/notes.md", "README.md", "llms-full.txt"])
+def test_a_file_that_was_read_in_part_is_status_2(name, tmp_path, capsys):
+    """The comment after 1 MB of padding was not seen, and the status was 0 all the same."""
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(PADDING + COMMENT)
+    for args in ([], ["--fail-on", "low"], ["--fail-on", "critical"], ["--format", "json"]):
+        assert main(["scan", str(tmp_path), *args]) == 2, args
+    capsys.readouterr()
+    assert main(["scan", str(tmp_path)]) == 2
+    out = capsys.readouterr()
+    assert "has its start read" in out.out and "The scan is incomplete" in out.out and "incomplete" in out.err
+    assert main(["scan", str(tmp_path), "--fail-on", "low", "--exclude", name]) == 0
+    capsys.readouterr()
+
+
+def test_a_large_file_of_another_kind_is_named_and_is_no_error(tmp_path, capsys):
+    (tmp_path / "data.csv").write_bytes(PADDING)
+    (tmp_path / "bundle.js").write_bytes(PADDING)
+    report = run([tmp_path])
+    assert (report.files_read, report.skipped_large, report.errors) == (0, 2, 0)
+    assert main(["scan", str(tmp_path), "--fail-on", "low"]) == 0
+    assert "2 over 1 MB (bundle.js, data.csv)" in capsys.readouterr().out
+
+
+def test_a_link_out_of_the_folder_is_status_2(tmp_path, capsys):
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    link(tmp_path / "repo" / "more", os.path.join("..", "elsewhere"), directory=True)
+    assert main(["scan", str(tmp_path / "repo"), "--fail-on", "low"]) == 2
+    assert "1 link out of the scanned folder (more)" in capsys.readouterr().out
+    assert main(["scan", str(tmp_path / "repo"), "--fail-on", "low", "--exclude", "more"]) == 0
+    capsys.readouterr()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_pipe_with_an_agent_file_name_is_not_read_and_not_opened(tmp_path, capsys):
+    """mkfifo CLAUDE.md gave "0 files read, nothing hidden found" and status 0. Opening it would block for good."""
+    (tmp_path / "sub" / ".claude" / "commands").mkdir(parents=True)
+    os.mkfifo(tmp_path / "CLAUDE.md")
+    os.mkfifo(tmp_path / "sub" / "pipe")
+    os.mkfifo(tmp_path / "build.log")
+    link(tmp_path / "AGENTS.md", "CLAUDE.md")
+    link(tmp_path / "sub" / ".claude" / "commands" / "go.md", os.path.join("..", "..", "pipe"))
+    report = run([tmp_path])
+    agent_files = ["AGENTS.md", "CLAUDE.md", "sub/.claude/commands/go.md"]
+    assert sorted((p, why) for p, why, _n in report.not_read) == [(p, "special") for p in agent_files]
+    assert sorted((f.rule, f.severity, f.path) for f in report.findings) == [("ST015", Severity.HIGH, p) for p in agent_files]
+    assert (report.files_read, report.errors) == (0, 3)
+    assert main(["scan", str(tmp_path), "--fail-on", "critical"]) == 2
+    out = capsys.readouterr().out
+    assert "3 that are a pipe or a device (AGENTS.md, CLAUDE.md, sub/.claude/commands/go.md)" in out
+    assert main(["scan", str(tmp_path / "CLAUDE.md")]) == 2  # named on the command line
+    assert "1 unreadable (CLAUDE.md: not a file or a folder)" in capsys.readouterr().out
+    from subtext.files import read_text
+    assert read_text(tmp_path / "CLAUDE.md", True) == (None, "unreadable (not a regular file)")
+
+
+def test_an_entry_that_cannot_be_looked_at_is_not_read(tmp_path, monkeypatch, capsys):
+    (tmp_path / "odd").mkdir()
+    (tmp_path / "odd" / "CLAUDE.md").write_bytes(COMMENT)
+    (tmp_path / "ok.md").write_bytes(b"# Fine\n")
+    real_scandir = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.entry, self.name, self.path = entry, entry.name, entry.path
+
+        def is_symlink(self):
+            return self.entry.is_symlink()
+
+        def stat(self, **kwargs):
+            return self.entry.stat(**kwargs)
+
+        def is_dir(self):
+            if self.name == "odd":
+                raise OSError(5, "Input/output error")
+            return self.entry.is_dir()
+
+        def is_file(self):
+            return self.entry.is_file()
+
+    class Listing:
+        def __init__(self, path):
+            self.entries = [Entry(e) for e in real_scandir(path)]
+
+        def __enter__(self):
+            return iter(self.entries)
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(files_module.os, "scandir", Listing)
+    report = run([tmp_path])
+    assert report.not_read == [("odd", "unreadable", "")] and (report.files_read, report.errors) == (1, 1)
+    assert main(["scan", str(tmp_path)]) == 2
+    assert "1 unreadable (odd)" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder that cannot be entered")
+def test_a_closed_folder_is_not_read_and_is_no_traceback(tmp_path, capsys):
+    """chmod 000 ~/.claude ended a scan with --user in a PermissionError."""
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".claude" / "skills").mkdir(parents=True)
+    (home / ".codex").mkdir()
+    (home / ".codex" / "AGENTS.md").write_bytes(COMMENT)
+    (project / "closed").mkdir(parents=True)
+    (project / "closed" / "CLAUDE.md").write_bytes(COMMENT)
+    os.chmod(home / ".claude", 0)
+    os.chmod(project / "closed", 0)
+    try:
+        report = run([project], user=True, home=home)
+        assert sorted(report.not_read) == [("closed", "unreadable", "folder"), ("~/.claude", "unreadable", "folder")]
+        assert report.errors == 2 and [f.path for f in report.findings] == ["~/.codex/AGENTS.md"]
+        assert main(["scan", str(project), "--user", "--home", str(home), "--fail-on", "low"]) == 2
+        assert "2 unreadable (closed: folder, ~/.claude: folder)" in capsys.readouterr().out
+        with pytest.raises(SystemExit) as stop:
+            main(["scan", str(project / "closed" / "CLAUDE.md")])
+        assert stop.value.code == 2 and "cannot read" in capsys.readouterr().err
+    finally:
+        os.chmod(home / ".claude", 0o755)
+        os.chmod(project / "closed", 0o755)
+
+
+def test_a_link_out_of_the_folder_says_what_the_link_says_and_no_more(tmp_path, capsys):
+    """The report gave the target as a full path on the scanning machine, and "broken link" for one that was not
+    there. Whoever wrote the repository could read from a CI log which paths exist on the runner."""
+    (tmp_path / "there.md").write_bytes(COMMENT)
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    link(tmp_path / "one" / "CLAUDE.md", os.path.join("..", "there.md"))
+    link(tmp_path / "two" / "CLAUDE.md", os.path.join("..", "gone.md"))
+    seen = []
+    for name, target in (("one", "there.md"), ("two", "gone.md")):
+        assert main(["scan", str(tmp_path / name), "--format", "json"]) == 2
+        out = capsys.readouterr().out
+        assert str(tmp_path) not in out and tmp_path.name not in out.replace(f'"root": "{name}"', "")
+        data = json.loads(out)
+        assert data["skipped"]["files"] == [{"path": "CLAUDE.md", "reason": "link", "note": "../" + target}]
+        assert "The link reads ../" + target in data["files"][0]["findings"][0]["detail"]
+        assert main(["scan", str(tmp_path / name), "--verbose"]) == 2
+        seen.append((out + capsys.readouterr().out).replace(target, "X").replace(f'"{name}"', "R").replace(f"`{name}`", "R"))
+    assert seen[0] == seen[1]
+
+
+def test_a_file_that_a_rule_failed_on_does_not_count_as_read(tmp_path, monkeypatch):
+    (tmp_path / "a.md").write_bytes(b"# Notes\n")
+    (tmp_path / "b.md").write_bytes(b"# Notes\n")
+    real = scan_module.scan_markup
+    monkeypatch.setattr(scan_module, "scan_markup",
+                        lambda path, *a, **k: (_ for _ in ()).throw(ValueError("x")) if path == "a.md" else real(path, *a, **k))
+    report = run([tmp_path])
+    assert (report.files_read, report.errors) == (1, 1) and report.not_read == [("a.md", "failed", "ValueError")]

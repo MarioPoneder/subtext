@@ -62,9 +62,24 @@ USER_PATHS = (
 )
 
 
+_CHECKOUTS = re.compile(r"(?:^|(?<=/))\.claude/worktrees/[^/]+/")
+
+
+def _tree(low: str) -> str:
+    """The path inside the innermost checkout that an agent keeps under .claude/worktrees/.
+
+    Such a folder is a whole working tree, with its own README, package.json and node_modules.
+    It is not agent config, so a file in it is classified by where it lies in that tree.
+    """
+    end = 0
+    for m in _CHECKOUTS.finditer(low):
+        end = m.end()
+    return low[end:]
+
+
 def classify(rel: str) -> Kind:
     """Classify a file by its path relative to the scan root, with forward slashes."""
-    low = rel.lower()
+    low = _tree(rel.lower())
     name = low.rsplit("/", 1)[-1]
     padded = "/" + low
     suffix = os.path.splitext(name)[1]
@@ -101,7 +116,7 @@ _TEXT_SUFFIXES = MARKDOWN_SUFFIXES | HTML_SUFFIXES | CONFIG_SUFFIXES | TEXT_SUFF
 
 def in_agent_folder(rel: str) -> bool:
     """True for a path inside a dot-folder that belongs to an agent, such as .claude/commands/ or .roo/rules/."""
-    padded = "/" + rel.lower()
+    padded = "/" + _tree(rel.lower())
     return any("/" + d in padded for d in _INSTRUCTION_DIRS + _CONFIG_DIRS if d.startswith("."))
 
 
@@ -149,8 +164,10 @@ def loads_itself(rel: str) -> bool:
 
     These are read even inside folders that are skipped by default. An agent that opens a
     file in node_modules/some-package also loads the CLAUDE.md or AGENTS.md next to it.
+    rel is the path below the skipped folder: a dot-folder above it says nothing about what
+    lies in it, and .claude/skills/pdf/node_modules is as much a skipped folder as any other.
     """
-    low = "/" + rel.lower()
+    low = "/" + _tree(rel.lower())
     name = low.rsplit("/", 1)[-1]
     if name in _INSTRUCTION_NAMES or name.endswith((".instructions.md", ".prompt.md", ".chatmode.md", ".agent.md")):
         return True
@@ -190,7 +207,7 @@ def is_agent_folder(rel: str) -> bool:
     """
     if holds_instructions(rel) or classify(rel + "/x.json") is Kind.CONFIG:
         return True
-    tail = "/" + rel.lower() + "/"
+    tail = "/" + _tree(rel.lower() + "/")
     for known in _INSTRUCTION_DIRS + _CONFIG_DIRS:
         parts = known.rstrip("/").split("/")
         if known.startswith(".") and any(tail.endswith("/" + "/".join(parts[:k]) + "/") for k in range(1, len(parts))):
@@ -211,55 +228,110 @@ def _is_link(entry: os.DirEntry) -> bool:
     return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def link_text(path: str) -> str:
+    """What a link says it points to, as it is stored in the link. Empty when that cannot be read."""
+    try:
+        return os.readlink(path).replace(os.sep, "/")
+    except (OSError, ValueError):
+        return ""
+
+
+def _role(rel: str) -> tuple:
+    """What a folder at this path is to an agent. Two links to one folder are both followed when this differs."""
+    return (classify(rel + "/x.md"), classify(rel + "/x.json"), is_agent_folder(rel), in_agent_folder(rel + "/x"))
+
+
+def is_regular(path: Path) -> bool:
+    """True for a regular file. False for anything else, and for a path that cannot be looked at."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
 def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: list[str] | None = None,
          links: list[tuple[str, str, str]] | None = None, boundary: Path | None = None) -> Iterator[Path]:
     """Yield the files under root, in a stable order.
 
     A link is followed when what it points to is inside the scanned folder (boundary, or
-    root when none is given). A link that leaves it, or points at nothing, is not followed.
-    It is added to links as (relative path, "outside" or "broken", target), and so is a
-    folder that cannot be listed, as (relative path, "unreadable", "").
+    root when none is given). A link that leaves it is not followed, whether or not there
+    is anything where it points. What was not read is added to links as (relative path,
+    reason, note): "outside" for a link that leaves the folder and "broken" for one that
+    points at nothing inside it, both with the text of the link; "unreadable" for a folder
+    that cannot be listed or an entry that cannot be looked at; "special" for a pipe, a
+    socket or a device, which is never opened.
 
     Folders that are skipped by default are named in skipped. They are still searched for
     the few files an agent loads by name (see loads_itself); nothing else in them is read.
+
+    A folder that is reached through two links is entered through both when the two paths
+    mean different things to an agent, so what is found does not depend on which comes first.
     """
-    if root.is_file():
+    if is_regular(root):
         yield root
+        return
+    if not os.path.isdir(root):
+        # Named by the user and neither a file nor a folder: a pipe, a device, or something that cannot be looked at.
+        try:
+            os.lstat(root)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError:
+            note = ""
+        else:
+            note = "not a file or a folder"
+        if links is not None:
+            links.append((".", "unreadable", note))
         return
     try:
         fence = (boundary or root).resolve()
     except (OSError, RuntimeError):
         fence = (boundary or root).absolute()
-    followed = {fence}
-    stack: list[tuple[str, str, bool]] = [(os.fspath(root), "", False)]
+    try:
+        followed: set[tuple] = {(root.resolve(), False, _role(""))}
+    except (OSError, RuntimeError):
+        followed = set()
+    # (folder, path shown before its entries, only files loaded by name, where the path below the skipped folder starts)
+    stack: list[tuple[str, str, bool, int]] = [(os.fspath(root), "", False, 0)]
     while stack:
-        here, prefix, names_only = stack.pop()
+        here, prefix, names_only, start = stack.pop()
         try:
             with os.scandir(here) as it:
                 entries = sorted(it, key=lambda e: e.name)
         except OSError:
             if links is not None:
-                links.append((prefix.rstrip("/") or ".", "unreadable", ""))
+                links.append((prefix.rstrip("/") or ".", "unreadable", "folder"))
             continue
-        below: list[tuple[str, str, bool]] = []
+        below: list[tuple[str, str, bool, int]] = []
         for entry in entries:
             rel = prefix + entry.name
+            inner = rel[start:]  # in a skipped folder, the path below it
+            out = _excluded(rel, excludes) or _excluded(rel + "/", excludes)
             target = None
             if _is_link(entry):
-                wanted = links is not None and (not names_only or loads_itself(rel) or is_agent_folder(rel))
+                wanted = links is not None and not out and (not names_only or loads_itself(inner) or is_agent_folder(inner))
                 try:
                     target = Path(entry.path).resolve(strict=True)
                 except (OSError, RuntimeError):
-                    if wanted and not _excluded(rel, excludes):
-                        links.append((rel, "broken", ""))
+                    # Nothing can be read through this link. Where it would lead is worked out from its text alone,
+                    # so that a report does not say whether a path outside the scanned folder exists.
+                    try:
+                        loose = Path(entry.path).resolve()
+                    except (OSError, RuntimeError):
+                        loose = fence
+                    if wanted:
+                        outside = loose != fence and fence not in loose.parents
+                        links.append((rel, "outside" if outside else "broken", link_text(entry.path)))
                     continue
                 if target != fence and fence not in target.parents:
-                    if wanted and not _excluded(rel, excludes) and not _excluded(rel + "/", excludes):
-                        links.append((rel, "outside", target.as_posix()))
+                    if wanted:
+                        links.append((rel, "outside", link_text(entry.path)))
                     continue
             try:
                 is_dir, is_file = entry.is_dir(), entry.is_file()
             except OSError:
+                if links is not None and not out and (not names_only or loads_itself(inner) or is_agent_folder(inner)):
+                    links.append((rel, "unreadable", ""))
                 continue
             if is_dir:
                 if _excluded(rel + "/", excludes):
@@ -267,21 +339,28 @@ def walk(root: Path, excludes: list[str], include_all: bool = False, skipped: li
                 skip = not include_all and entry.name in SKIP_DIRS
                 if skip and entry.name in _VCS_DIRS:
                     continue
-                if skip and entry.name in _BUILD_NAMES and holds_instructions(prefix.rstrip("/")):
+                if skip and entry.name in _BUILD_NAMES and holds_instructions(inner.rsplit("/", 1)[0] if "/" in inner else ""):
                     skip = False  # commands/build/ is a folder of commands, not build output
+                inside = len(rel) + 1 if skip else start
                 if target is not None:
-                    if target in followed:
-                        continue  # a link back to a folder that was already entered through a link
-                    followed.add(target)
+                    # A link to a folder is followed once for each thing the path can mean to an agent, and once
+                    # more when it was first reached in a skipped folder, where nearly nothing is read. That is a
+                    # fixed number of times, so a loop of links ends.
+                    role = _role("" if skip else inner)
+                    if (target, False, role) in followed or (target, names_only or skip, role) in followed:
+                        continue
+                    followed.add((target, names_only or skip, role))
                 if skip and not names_only and skipped is not None and entry.name not in _QUIET_DIRS:
                     skipped.append(rel)
-                below.append((entry.path, rel + "/", names_only or skip))
+                below.append((entry.path, rel + "/", names_only or skip, inside))
             elif is_file:
                 if not include_all and (entry.name in SKIP_NAMES or entry.name.lower().endswith(SKIP_SUFFIXES)):
                     continue
-                if _excluded(rel, excludes) or (names_only and not loads_itself(rel)):
+                if _excluded(rel, excludes) or (names_only and not loads_itself(inner)):
                     continue
                 yield Path(entry.path)
+            elif links is not None and not out and (not names_only or loads_itself(inner)):
+                links.append((rel, "special", ""))
         stack.extend(reversed(below))
 
 
@@ -340,11 +419,14 @@ def read_text(path: Path, texty: bool = False, head: bool = False) -> tuple[str 
 
     "binary": not text, nothing read. "large": over MAX_BYTES. With head, the text is the
     start of the file up to the last line that fits; without it, nothing is read.
-    "unreadable (ErrorName)": the file could not be opened or read. "gone": it was there when
+    "unreadable (ErrorName)": the file could not be opened or read, or is a pipe or a device. "gone": it was there when
     the folder was listed and is not any more, which is nobody's fault.
     """
     try:
-        large = path.stat().st_size > MAX_BYTES
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return None, "unreadable (not a regular file)"  # a pipe would block and a device never ends
+        large = info.st_size > MAX_BYTES
         if large and not head:
             return None, "large"
         with open(path, "rb") as fh:
