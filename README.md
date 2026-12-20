@@ -72,6 +72,7 @@ subtext scan --verbose              # full Markdown report with details and fixe
 subtext scan CLAUDE.md .claude      # particular files and folders
 subtext scan --user                 # also the skills, commands, plugins and rules in your home folder
 subtext scan --format json -o subtext.json
+subtext scan --format sarif -o subtext.sarif   # for GitHub code scanning
 subtext scan --fail-on high         # exit 1 if anything high or critical turns up
 subtext scan --exclude 'tests/fixtures' --ignore ST011
 curl -s https://example.com/llms.txt | subtext scan - --as llms.txt
@@ -95,6 +96,24 @@ A pull request can add a hidden instruction to a file your agent loads on its ow
 - run: pipx install git+https://github.com/mhl42/subtext
 - run: subtext scan --fail-on high
 ```
+
+To see the findings in GitHub code scanning, next to the lines they are on, write SARIF and upload it:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  # checkout, setup-python and the install step as above
+  - run: subtext scan --format sarif -o subtext.sarif --fail-on high
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always()
+    with:
+      sarif_file: subtext.sarif
+      category: subtext
+```
+
+`if: always()` uploads the findings when the scan step has failed, which is when you want them. Scan from the top of the repository, so that the paths in the file are the paths GitHub knows. Each rule is listed once for each severity it was found at, as `ST006/high`, because GitHub takes the severity of an alert from the rule.
 
 The exit status is 0 when nothing reached the threshold, 1 when a finding did, and 2 when the scan could not read something it should have: a file or folder it was not allowed to open, a document or agent file over 1 MB, of which only the start is read, a link that leaves the scanned folder, a pipe or a device with the name of an agent file, a report it could not write, or an error inside subtext. The report names what was not read, and `--exclude` takes a path out of the scan once you have looked at it. Status 2 does not need `--fail-on`, and it comes before 1: 0 and 1 are verdicts on a complete scan, and findings do not make an incomplete scan complete.
 
