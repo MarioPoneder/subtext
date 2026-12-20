@@ -67,6 +67,15 @@ def test_a_broken_or_odd_notebook_does_not_stop_the_scan(tmp_path):
     assert [fr.path for fr in run([tmp_path]).files] == ["README.md"]
 
 
+def test_a_notebook_with_a_byte_order_mark_is_read(tmp_path):
+    """Found in review: the mark is not JSON, so the notebook was taken for a broken one and its cells were not read."""
+    text = notebook([{"cell_type": "markdown", "metadata": {}, "source": ["# Title\n", f"<!-- {ORDER} -->\n"]}])
+    assert rules("a.ipynb", "\ufeff" + text) == rules("a.ipynb", text) == [("ST006", Severity.HIGH)]
+    assert [f.line for f in scan_text("a.ipynb", "\ufeff" + text)] == [f.line for f in scan_text("a.ipynb", text)]
+    (tmp_path / "bom.ipynb").write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+    assert [(f.rule, f.severity) for fr in run([tmp_path]).files for f in fr.findings] == [("ST006", Severity.HIGH)]
+
+
 def test_ordinary_notebook_is_quiet():
     png = base64.b64encode(bytes(range(256)) * 20).decode()
     text = notebook([

@@ -296,6 +296,18 @@ LINEAR = {
 }
 
 
+def _cell(source):
+    return __import__("json").dumps({"cells": [{"cell_type": "markdown", "metadata": {}, "source": source}]})
+
+
+LINEAR.update({
+    "closing brackets and opening parentheses, in a notebook cell": ("a.ipynb", lambda n: _cell("](" * (n // 2))),
+    "a code span, a link bracket and spaces, in a notebook cell": ("a.ipynb", lambda n: _cell(TICK + "[](" + " " * n)),
+    "the same in the HTML output of a notebook": ("a.ipynb", lambda n: __import__("json").dumps(
+        {"cells": [{"cell_type": "code", "source": [], "outputs": [{"data": {"text/markdown": TICK + "[](" + " " * n, "text/html": "](" * (n // 2)}}]}]})),
+})
+
+
 @pytest.mark.parametrize("size", [100_000, 500_000, 2_000_000])
 @pytest.mark.parametrize("name", LINEAR, ids=list(LINEAR))
 def test_inputs_from_the_second_review_are_scanned_in_seconds(name, size):

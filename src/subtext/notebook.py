@@ -60,6 +60,8 @@ class _Where:
 
 def scan_notebook(path: str, kind: Kind, raw: str) -> list[Finding]:
     """ST006 to ST011 for the rendered parts of a notebook. Returns nothing for a file that is not one."""
+    if raw.startswith("\ufeff"):
+        raw = " " + raw[1:]  # a byte order mark is not JSON. A space is, and keeps every line and column where it was.
     try:
         book = json.loads(raw)
     except (ValueError, RecursionError):
