@@ -184,6 +184,13 @@ def _is_emoji(ch: str) -> bool:
     return cp >= 0x1F000 or 0x2190 <= cp <= 0x2BFF or cp in (0xFE0F, 0x20E3) or 0x1F3FB <= cp <= 0x1F3FF
 
 
+def _takes_selector(ch: str) -> bool:
+    """True for a sign or an emoji, which a variation selector may follow. Not for a letter, a digit or a full stop."""
+    cp = ord(ch)
+    return (0x1F000 <= cp <= 0x1FAFF or 0x2190 <= cp <= 0x2BFF
+            or cp in (0xA9, 0xAE, 0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D, 0x3297, 0x3299))
+
+
 def _is_complex_script(ch: str) -> bool:
     """Scripts where joiners and direction marks are part of normal spelling."""
     cp = ord(ch)
@@ -247,15 +254,14 @@ class UnicodeScan:
             vs = "".join(c for c in run if _is_vs(ord(c)))
             supplement = any(ord(c) >= 0xE0100 for c in vs)
             # An emoji selector typed or pasted twice after a sign ("warning sign, VS16, VS16") is a slip, and the
-            # extra copies are counted with the loose invisible characters. After a letter or a digit a selector
-            # has no business at all, and the number of copies can carry bits, so there it is a run like any other.
-            doubled = (len(vs) < RUN_THRESHOLD and vs in (chr(0xFE0E) * len(vs), chr(0xFE0F) * len(vs))
-                       and not before.isalnum())
+            # extra copy is counted with the loose invisible characters. That holds for two copies after an emoji
+            # and for nothing else: after a letter, a digit, a full stop or a space a selector has no business at
+            # all, and the number of copies can carry bits, so three or more are a run wherever they stand.
+            doubled = vs in (chr(0xFE0E) * 2, chr(0xFE0F) * 2) and bool(before) and _takes_selector(before)
             if (len(vs) >= 2 and not doubled) or (supplement and not (before and ord(before) >= 0x2E80)):
                 self._selectors(no, col, vs, note)
-            elif len(vs) >= 2:
-                stray = vs if not before or before.isspace() else vs[1:]
-                self._loose[char_name(vs[0])] += len(stray)
+            elif doubled:
+                self._loose[char_name(vs[0])] += 1
                 self._loose_lines.append(no)
 
             zw = "".join(c for c in run if ord(c) in ZERO_WIDTH)

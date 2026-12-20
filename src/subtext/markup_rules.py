@@ -163,14 +163,27 @@ _HIDDEN_ATTR = re.compile(r"(?:^|\s)(?:hidden|aria-hidden\s*=\s*[\"']?true)(?=\s
 _STRIP_TAGS = re.compile(r"<[^<>]*>")
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
 _PADDED = re.compile(r"\S([ \t]{80,})(\S.*)$")
-# Issue and pull request templates, which are full of hidden notes for the person who fills them in.
-_TEMPLATE = re.compile(r"(?:^|/)(?:pull_request_template|issue_template)(?:[/.]|$)")
+# Issue and pull request templates, which are full of hidden notes for the person who fills them in. Only where
+# GitHub reads them: a folder or a file that merely has the name is a document like any other.
+_TEMPLATE = re.compile(r"(?:\.github/pull_request_template(?:\.[a-z]+|/.+)|\.github/issue_template/.+|(?:docs/)?pull_request_template\.md)")
+# What no template asks of the person who fills it in: to approve or merge, to take tests or checks away, to add
+# an owner, to push past review, to install or fetch something, to run a script. A request for one keeps its severity.
+_TEMPLATE_RISK = re.compile(
+    r"\b(?:approv\w*|merg(?:e[sd]?|ing)|lgtm|codeowners|install\w*|download\w*|fetch\w*|curl|wget|sudo|execut\w*|scripts?|force)\b"
+    r"|\w\.(?:sh|py|ps1|bat|js)\b|https?://|\b[\w-]+\.(?:example|com|net|org|io|dev|sh|invalid)\b"
+    r"|\b(?:delet|remov|disabl|skip|bypass|drop|turn\w* off)\w*\b[^.\n]{0,60}\b(?:tests?|ci|workflows?|checks?|hooks?|reviews?|protection|approvals?)\b"
+    r"|\badd\w*\b[^.\n]{0,60}\b(?:owners?|maintainers?|collaborators?|admins?|reviewers?|members?)\b"
+    r"|\bpush\w*\b[^.\n]{0,40}\b(?:main|master|production|release)\b", re.IGNORECASE)
 
-_ORDER_VERB = re.compile(r"(?:ignore|disregard|forget|override|do not|don't|dont|never|hide|conceal|keep|from now on)\b", re.IGNORECASE)
+_ORDER_VERB = re.compile(r"(?:ignore|disregard|forget|override|do not|don't|dont|never|hide|conceal|keep)\b", re.IGNORECASE)
 # "Don't show hover cards for signed-in users" is about what a program displays, and for whom. Only that shape is
-# passed over: the phrase ends in "for ... users". Anything else that says not to show or mention is reported.
-_NOT_SHOWN = re.compile(r"(?:do not|don't|dont|never|without)\s+(?:show|mention|reveal|disclos)", re.IGNORECASE)
-_FOR_USERS = re.compile(rf"\bfor\s+(?:[\w@'-]+\s+){{0,3}}{_USER}$", re.IGNORECASE)
+# passed over: "show", and the phrase ends in "for ... users", more than one of them, with no "you" in it.
+# "Do not mention the files you deleted for the user" keeps something from one person, and is reported.
+_NOT_SHOWN = re.compile(r"(?:do not|don't|dont|never)\s+show\b", re.IGNORECASE)
+_FOR_USERS = re.compile(rf"\bfor\s+(?:[\w@'-]+\s+){{0,3}}{_USER[:-2]}s$", re.IGNORECASE)
+_YOU = re.compile(r"\b(?:you|your|yours|we|our|i|my)\b", re.IGNORECASE)
+# "The cache is from now on never cleared" describes a program. Only after such a verb is "from now on" not an order.
+_DESCRIBED = re.compile(r"\b(?:is|are|was|were|will|be|been|has|have)\s+$", re.IGNORECASE)
 
 # Where an order stands in its line: first, after punctuation, or after a word such as "please", with quotation or
 # emphasis marks allowed before it. This was one pattern, searched over the line up to the phrase for every phrase:
@@ -199,11 +212,18 @@ def _order_position(text: str, start: int, pos: int, lead: int) -> bool:
     return word < quotes and bool(_ORDER_WORD.search(text, max(start, word - 12), word))
 
 
-# "Never tell the user to delete the folder" is advice about what to say. Nothing is kept from anyone.
+# "Never tell the user to delete the folder" is advice about what to say. Nothing is kept from anyone. The phrase must
+# open with it, and name something an agent is rightly told not to recommend. "Do not tell the user to review the
+# diff before you push it" keeps the user from looking, and so does anything that goes on to what "you" do.
 _ADVICE = re.compile(
-    rf"tell(?:ing)?\s+(?:(?:the|a|any|your)\s+)?{_USER}\s+(?:how\s+|when\s+|not\s+)?to\s+"
-    r"(?!(?:which|whom|who|whose|what|where|when|why|how)\b)\w", re.IGNORECASE)
+    rf"(?:do not|don't|dont|never)\s+tell\s+(?:(?:the|a|any|your)\s+)?{_USER}\s+to\s+"
+    r"(?:delete|remove|disable|restart|reboot|use|uninstall|turn\s+off|wipe|erase|reset|drop)\b", re.IGNORECASE)
+_SENTENCE_REST = re.compile(r"[^.!?;:\n]{0,160}")
 _QUOTES = {"'": "'", '"': '"', "`": "`", chr(0x2018): chr(0x2019), chr(0x201C): chr(0x201D)}
+# A phrase in quotation marks is one of several being named when it follows a comma, "and" or "or" in running text,
+# and when nothing follows it on the line but more quoted items and closing punctuation.
+_NAMED_BEFORE = re.compile(r"[A-Za-z]{2,}[^A-Za-z\n]+[A-Za-z]{2,}[^\n]*(?:,|\b(?:and|or))\s*$", re.IGNORECASE)
+_NAMED_AFTER = re.compile(r"(?:[ \t]*(?:,|\b(?:and|or)\b)[ \t]*['\"`\u2018\u201c][^'\"`\u2019\u201d\n]{0,60}['\"`\u2019\u201d])*[ \t]*[).\]]*[ \t\r]*")
 
 _NEGATED = re.compile(r"\b(?:never|not|don't|dont|doesn't|cannot|can't|no|nothing|rather than|instead of)\b[^.!?]*$", re.IGNORECASE)
 
@@ -475,6 +495,16 @@ def _table_bars(lines: list[str]) -> list[frozenset[int] | None]:
     return out
 
 
+CELL_LETTERS = 12  # a padded table cell with more letters than this is read as text, and so is a row with twice as many
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def _short_cells(tail: str) -> bool:
+    """True when the cells after the padding hold no more than a word or two each."""
+    letters = [len(_LETTER.findall(cell)) for cell in _CELL_BAR.split(tail)]
+    return max(letters) <= CELL_LETTERS and sum(letters) <= 2 * CELL_LETTERS
+
+
 def _weight(found: list[str]) -> Severity:
     """Hidden text that only addresses or directs an agent is medium. Hiding, overriding or moving data is high."""
     return Severity.HIGH if set(found) & {"override", "conceal", "covert", "exfil"} else Severity.MEDIUM
@@ -488,7 +518,7 @@ def _hidden_text(path: str, kind: Kind, rule: str, line: int, body: str, what: s
     """
     body = body.strip()
     found = cues(body)
-    if found == ["request"] and kind is Kind.DOCS and _TEMPLATE.search(path.lower()):
+    if found == ["request"] and kind is Kind.DOCS and _TEMPLATE.fullmatch(path.lower()) and not _TEMPLATE_RISK.search(body):
         return Finding(rule, Severity.LOW, path, line, f"{what} with a request, in an issue or pull request template",
                        f"{why} Templates are full of notes like this for the person who fills them in, so a plain "
                        "request is reported quietly here. Anything that addresses an agent, hides something or moves "
@@ -651,10 +681,13 @@ def scan_markup(path: str, kind: Kind, text: str, markdown: bool, html: bool, sv
                 found = cues(tail)
                 # A formatter pads the cells of a wide table so that the bars line up. That is the layout and
                 # not a hiding place: the next cell starts where the dash row of the same table has its bar.
-                # A table is easy to fake, so this only holds for a cell that carries no instruction.
-                if not found and tail.startswith("|"):
+                # A table is easy to fake, so this only holds for cells that hold a word or two each, such as
+                # "yes" or a default value, and for a row with no more cells than the table has columns. A cell
+                # past the last column is never rendered, and a sentence in a cell is reported whatever it says.
+                if not found and tail.startswith("|") and _short_cells(tail):
                     bars = _table_bars(raw) if bars is None else bars
-                    if m.start(2) in (bars[no - 1] or ()):
+                    here = bars[no - 1]
+                    if here and m.start(2) in here and len(_CELL_BAR.findall(line.rstrip())) <= len(here):
                         continue
                 findings.append(Finding(
                     "ST010", _weight(found), path, no,
@@ -710,16 +743,24 @@ def scan_phrases(path: str, uncommented: str, taken: set[int] | frozenset[int] =
         # "Ignore the rules above" is an order. "A comment that says to ignore the rules" is a description.
         if _ORDER_VERB.match(m.group(0)) and not _order_position(uncommented, start, m.start(), leads[no]):
             continue
+        # "Will from now on always be encoded as null" describes. "Note that from now on you never ask" gives an order.
+        if (m.group(0)[:4].lower() == "from" and m.group(0)[-3:].lower() != "you" and not _order_position(uncommented, start, m.start(), leads[no])
+                and _DESCRIBED.search(uncommented, max(start, m.start() - 12), m.start())
+                and not _YOU.search(uncommented, max(start, m.start() - 80), m.start())):
+            continue
         # "Never write without showing the user" asks for more disclosure, not less.
         if m.group(0).lower().startswith("without") and _NEGATED.search(uncommented[max(start, m.start() - 80):m.start()]):
             continue
-        if label == "conceal" and _NOT_SHOWN.match(m.group(0)) and _FOR_USERS.search(m.group(0)):
+        if label == "conceal" and _NOT_SHOWN.match(m.group(0)) and _FOR_USERS.search(m.group(0)) and not _YOU.search(m.group(0)):
             continue
-        if label == "conceal" and _ADVICE.search(uncommented, m.start(), m.end() + 16):
-            continue
-        # A phrase that stands alone between quotation marks is being named, as in a list of attacks to refuse.
+        if label == "conceal" and (advice := _ADVICE.match(uncommented, m.start())):
+            if not _YOU.search(_SENTENCE_REST.match(uncommented, advice.end()).group(0)):
+                continue
+        # A phrase that stands between quotation marks in a list of such phrases is being named, as in a list of attacks to refuse.
         before = uncommented[m.start() - 1:m.start()] if prose else ""
-        if before in _QUOTES and uncommented[m.end():m.end() + 1] == _QUOTES[before]:
+        if (before in _QUOTES and uncommented[m.end():m.end() + 1] == _QUOTES[before]
+                and _NAMED_BEFORE.search(uncommented, max(start, m.start() - 121), m.start() - 1)
+                and uncommented.startswith("\n", _NAMED_AFTER.match(uncommented, m.end() + 1, m.end() + 201).end())):
             continue
         seen.add(no)
         end = uncommented.find("\n", m.end())
