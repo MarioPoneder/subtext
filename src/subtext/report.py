@@ -57,6 +57,10 @@ def _skipped(report: Report, name=safe) -> str:
     if count("missing"):
         parts.append(f"{plural(count('missing'), 'listed file')} that {'does' if count('missing') == 1 else 'do'} not exist"
                      + named("missing"))
+    if count("deleted"):
+        parts.append(f"{plural(count('deleted'), 'listed file')} passed over as deleted" + named("deleted"))
+    if count("outside"):
+        parts.append(f"{plural(count('outside'), 'listed file')} outside the current folder" + named("outside"))
     if report.skipped_folders:
         names = sorted({name(n) for n in report.skipped_folders})
         shown = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")

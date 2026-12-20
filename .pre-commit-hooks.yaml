@@ -2,7 +2,8 @@
 - id: subtext
   name: subtext (hidden instructions)
   description: Find instructions that are hidden from people and readable by AI agents
-  entry: subtext scan --fail-on high
+  # The entry ends with "--", so that a staged file called --ignore=ST006 or -oREADME.md is a file to scan and not an option.
+  entry: subtext scan --fail-on high --
   language: python
   # Every file, and not only what pre-commit takes for text: it calls a .cursorrules with one NUL byte in it
   # binary, and that is a file subtext has to see. subtext leaves real binaries alone itself.

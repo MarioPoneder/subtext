@@ -28,7 +28,9 @@ _LEVEL = {Severity.CRITICAL: "error", Severity.HIGH: "error", Severity.MEDIUM: "
 # GitHub's bands: over 9.0 critical, 7.0 to 8.9 high, 4.0 to 6.9 medium, 0.1 to 3.9 low.
 _SCORE = {Severity.CRITICAL: "9.5", Severity.HIGH: "8.0", Severity.MEDIUM: "5.0", Severity.LOW: "2.0"}
 _REASON = {"large": "is over 1 MB", "unreadable": "could not be opened", "failed": "made a rule fail",
-           "link": "is a link out of the scanned folder", "broken link": "is a link to nothing"}
+           "link": "is a link out of the scanned folder", "broken link": "is a link to nothing", "missing": "is in the list and does not exist",
+           "deleted": "is in the list and does not exist, and was passed over as deleted",
+           "outside": "is in the list and outside the current folder", "special": "is a pipe or a device"}
 
 
 _DRIVE = re.compile(r"[A-Za-z]:")
@@ -114,7 +116,7 @@ def render_sarif(report: Report, base: str | None = None) -> dict:
             "properties": {"severity": f.severity.value, "security-severity": _SCORE[f.severity], "count": f.count},
         })
     notes = [{
-        "level": "error" if reason in ("unreadable", "failed") else "warning",
+        "level": "error" if reason in ("unreadable", "failed", "missing", "outside") else "note" if reason == "deleted" else "warning",
         "message": {"text": _plain(f"Not read: {safe(path)} {_REASON.get(reason, reason)}" + (f" ({safe(note)})" if note else ""))},
         "locations": [{"physicalLocation": {"artifactLocation": {"uri": _uri(path, base), "uriBaseId": "%SRCROOT%"}}}],
     } for path, reason, note in report.not_read]

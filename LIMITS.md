@@ -144,6 +144,8 @@ These are not hidden from a person who opens the file, so the hiding rules do no
 | A folder or file that the operating system will not open | Named in the report. The exit status is 2. A file that a rule fails on is named too and does not count as read |
 | A checkout under `.claude/worktrees/` | Read as an ordinary working tree. A `README.md` or `package.json` in it is not agent config, and its `node_modules` is skipped |
 | What lies behind a link that you name on the command line yourself | Read. Only what a scan comes across by itself, in a folder or in a list given with `--files-from`, is held to the folder |
+| A name in a list given with `--files-from` that does not exist, or that leads out of the current folder | Not read, named in the report, and the exit status is 2. With `--missing-ok` a name that does not exist is passed over as a deleted file, so a name that git wrote without `-z` and split at a line break is passed over with it. A name in quotation marks never is |
+| The agent file that links to a staged file, in the pre-commit hook | Not looked for. The hook is handed file names as arguments and reads each under its own name, so `docs/a.md` is a document there even when `AGENTS.md` is a link to it. `--files-from` and a full scan read it as the agent file |
 | Files that only exist on another branch, in history, or in a submodule that is not checked out | Only the working folder is read |
 
 ## What never reaches the disk

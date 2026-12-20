@@ -111,19 +111,23 @@ On a large repository, scan what the pull request changed. subtext runs no progr
 
 The branch name goes through `env:` and is not pasted into the command, so that a name with shell characters in it stays a name.
 
-A list is treated like the folder it came from: lock files, minified files and skipped folders are left out, `--exclude` applies, a name that no longer exists is passed over, and a link that leaves the current folder is reported and not followed. Use `-z`: a file name can hold a line break, and a list with NUL bytes in it is split at those only. A path you type on the command line yourself is read through a link, since you chose it. Run the full scan as well, on a schedule or on `main`: a file that was already there is not in the list.
+A list is treated like the folder it came from, which is the current one: lock files, minified files and skipped folders are left out, `--exclude` applies, and a file that an agent file links to, such as `AGENTS.md -> docs/a.md`, is read under the name the agent loads it by. A name that leads out of the current folder is not read, and a link that leaves it is reported and not followed. A name that does not exist counts as not read, and the status is 2: the list above leaves deleted files out with `--diff-filter=ACMR`. If your list names deleted files too, say so with `--missing-ok`, and they are passed over.
+
+Write the list with `-z`. A file name can hold a line break, and without `-z` git writes such a name, and any name with an unusual character, in quotation marks and with escapes. subtext looks for the name as it is written, does not find it, and reports it as not read. A list with NUL bytes in it is split at those only.
+
+A path you type on the command line yourself is read through a link and outside the current folder, since you chose it. Run the full scan as well, on a schedule or on `main`: a file that was already there is not in the list.
 
 For [pre-commit](https://pre-commit.com), which hands over the staged files:
 
 ```yaml
 repos:
   - repo: https://github.com/mhl42/subtext
-    rev: main   # pin a tag or a commit
+    rev: vX.Y.Z   # the tag of a release, or a commit. Not a branch: a hook that follows main runs code nobody here reviewed
     hooks:
       - id: subtext
 ```
 
-The hook is given every staged file, also what pre-commit takes for binary, because one NUL byte is enough to make it call `.cursorrules` binary.
+The hook is given every staged file, also what pre-commit takes for binary, because one NUL byte is enough to make it call `.cursorrules` binary. Its command ends with `--`, so a staged file called `--ignore=ST006` is scanned and not obeyed. If you write your own hook or script around `subtext scan`, put `--` before file names that come from somewhere else. The hook reads each staged file under its own name: for the agent file that links to it, scan the list with `--files-from` or run the full scan.
 
 To see the findings in GitHub code scanning, next to the lines they are on, write SARIF and upload it:
 

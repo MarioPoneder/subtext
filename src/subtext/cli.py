@@ -63,8 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("paths", nargs="*", default=["."],
                       help="files or folders to scan (default: current folder). Use - to read standard input")
     scan.add_argument("--files-from", metavar="FILE",
-                      help="scan the files named in FILE, one to a line or separated by NUL bytes, such as the output of "
-                           "`git diff --name-only -z`. Use - for standard input. Names that no longer exist are passed over")
+                      help="scan the files named in FILE, separated by NUL bytes, such as the output of "
+                           "`git diff --name-only --diff-filter=ACMR -z`. Use - for standard input. Write the list with -z: "
+                           "without it git puts a name with a line break or an unusual character in quotation marks, and "
+                           "such a name is not found. A list without a NUL byte is read as one name to a line. The names "
+                           "are relative to the current folder, and one outside it is not read. A name that does not "
+                           "exist counts as not read (status 2) unless --missing-ok is given")
+    scan.add_argument("--missing-ok", action="store_true",
+                      help="with --files-from: the list also names files the change deleted, so pass over a name that does "
+                           "not exist. A name in quotation marks is still counted as not read")
     scan.add_argument("--user", action="store_true",
                       help="also scan the agent instruction files in your home folder (skills, commands, plugins, rules)")
     scan.add_argument("--home", type=Path, help="home folder used by --user (default: yours)")
@@ -122,6 +129,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.files_from and args.paths != ["."]:
         parser.error("give either paths or --files-from, not both")
+    if args.missing_ok and not args.files_from:
+        parser.error("--missing-ok is for a list given with --files-from")
+    # After "--" every argument is a file name, and so is "-": pre-commit hands over a file of that name like any other.
+    given = list(sys.argv[1:] if argv is None else argv)
+    named = "--" in given and given[given.index("--") + 1:] == ["-"]
     if args.files_from:
         try:
             data = sys.stdin.buffer.read() if args.files_from == "-" else Path(args.files_from).read_bytes()
@@ -132,8 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         names = data.split(b"\0") if b"\0" in data else [name.rstrip(b"\r") for name in data.split(b"\n")]
         listed = [os.fsdecode(name) for name in names]
         report = run([Path(name) for name in listed if name.strip()], excludes=args.exclude, ignore=ignore,
-                     include_all=args.all, user=args.user, home=args.home, listed=True)
-    elif args.paths == ["-"]:
+                     include_all=args.all, user=args.user, home=args.home, listed=True, missing_ok=args.missing_ok)
+    elif args.paths == ["-"] and not named:
         name = args.as_name or "stdin.md"
         findings = [f for f in scan_text(name, _stdin()) if f.rule not in ignore]
         report = Report(version=__version__, root="standard input", files_read=1)
