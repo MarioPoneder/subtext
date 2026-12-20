@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-subtext"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Find instructions hidden from people and readable by AI agents"
 readme = "README.md"
 license = "MIT"
@@ -22,6 +22,9 @@ subtext = "subtext.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+
+[tool.setuptools.dynamic]
+version = { attr = "subtext.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

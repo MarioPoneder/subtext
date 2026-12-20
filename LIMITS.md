@@ -2,7 +2,7 @@
 
 subtext checks for a fixed list of ways to hide text. It does not understand text, and it does not know what your agent does with a file. This page lists what that leaves out. Every miss in the tables below was tested, and each one is pinned by a test in `tests/test_limits.py`, so this page cannot drift from the code.
 
-Version 0.2.0.
+Version 0.3.0.
 
 ## What a clean result means
 
