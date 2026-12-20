@@ -7,8 +7,8 @@ from pathlib import Path
 
 from . import __version__
 from .extra_chars import ExtraScan, scan_trailing
-from .files import (MAX_BYTES, USER_PATHS, classify, is_agent_folder, is_config, is_html, is_markdown,
-                    is_named_agent_file, is_regular, is_texty, read_text, walk)
+from .files import (MAX_BYTES, USER_PATHS, _excluded, classify, is_agent_folder, is_config, is_html, is_markdown,
+                    is_named_agent_file, is_regular, is_texty, read_text, skipped_by_default, walk)
 from .markup_rules import mask_code, scan_base64, scan_markup, scan_phrases
 from .model import FileResult, Finding, Kind, Report, Severity
 from .notebook import scan_notebook
@@ -164,11 +164,19 @@ def run(
     include_all: bool = False,
     user: bool = False,
     home: Path | None = None,
+    listed: bool = False,
 ) -> Report:
+    """Scan the roots and return a report.
+
+    With listed, the roots are a list of files somebody else drew up, such as the files a pull
+    request changed. They are then treated like the folder they came from: the default skips
+    and the exclude patterns apply to each, and a name that no longer exists is noted and passed over.
+    """
     excludes = excludes or []
     ignore = ignore or set()
     home = home or Path(os.path.expanduser("~"))
-    report = Report(version=__version__, root=", ".join(_real(r).name or "/" for r in roots))
+    names = [_real(r).name or "/" for r in roots]
+    report = Report(version=__version__, root=", ".join(names) if len(names) <= 3 else f"{len(names)} paths")
     extra: dict[str, tuple[Kind, list[Finding]]] = {}  # findings about a path that is not a file that was read
 
     def unread(shown: str, kind: Kind, finding: Finding) -> None:
@@ -212,7 +220,28 @@ def run(
 
     targets: list[tuple[Path, Path, str]] = []  # (root, file, prefix shown before the relative path)
     many = len(roots) > 1
+    here = _real(Path.cwd())
     for root in roots:
+        if listed and root.is_symlink():
+            # A list is treated like the folder it came from, and a folder scan does not follow a link out of it.
+            # For a list that folder is the current one, which is where the names in a diff start from.
+            named = root.as_posix()
+            try:
+                target = root.resolve(strict=True)
+            except (OSError, RuntimeError):
+                report.not_read.append((named, "broken link", ""))
+                continue
+            if target != here and here not in target.parents:
+                note_links([(named, "outside", target.as_posix())], "", Path("."))
+                continue
+        if listed and not root.exists():
+            report.not_read.append((root.as_posix(), "missing", ""))
+            continue
+        if root.is_file() and not root.is_absolute():
+            # A file named by a relative path keeps that path, so the exclude patterns and the default skips can see it.
+            named = root.as_posix()
+            if _excluded(named, excludes) or (listed and not include_all and skipped_by_default(named)):
+                continue
         prefix = (root.as_posix().rstrip("/") + "/") if many and not is_regular(root) else ""
         links: list[tuple[str, str, str]] = []
         for path in walk(root, excludes, include_all, report.skipped_folders, links):
@@ -242,7 +271,12 @@ def run(
     # name that makes it an agent file if there is one, because that is the name an agent loads it by.
     chosen: dict[Path, tuple[int, str, Kind]] = {}
     for i, (root, path, _prefix) in enumerate(targets):
-        rel = path.name if path == root else path.relative_to(root).as_posix()
+        if path == root:
+            # The path as it was given, when it is relative: `subtext scan docs/a.md src/a.md` must tell the two apart,
+            # and .claude/commands/x.md is an agent file only with its folders.
+            rel = path.name if root.is_absolute() else root.as_posix()
+        else:
+            rel = path.relative_to(root).as_posix()
         kind = _kind(rel, path)
         real = _real(path)
         if real not in chosen or _KIND_RANK[kind] > _KIND_RANK[chosen[real][2]]:

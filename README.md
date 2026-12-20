@@ -70,6 +70,7 @@ Numbers after the severity are `line:column`. `--verbose` adds what each finding
 subtext scan                        # the current folder, short summary
 subtext scan --verbose              # full Markdown report with details and fixes
 subtext scan CLAUDE.md .claude      # particular files and folders
+git diff --name-only -z main... | subtext scan --files-from -   # the files a branch changed
 subtext scan --user                 # also the skills, commands, plugins and rules in your home folder
 subtext scan --format json -o subtext.json
 subtext scan --format sarif -o subtext.sarif   # for GitHub code scanning
@@ -96,6 +97,33 @@ A pull request can add a hidden instruction to a file your agent loads on its ow
 - run: pipx install git+https://github.com/mhl42/subtext
 - run: subtext scan --fail-on high
 ```
+
+On a large repository, scan what the pull request changed. subtext runs no program, so git makes the list and subtext reads it:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- env:
+    BASE_REF: ${{ github.base_ref }}
+  run: git diff --name-only --diff-filter=ACMR -z "origin/$BASE_REF"... | subtext scan --files-from - --fail-on high
+```
+
+The branch name goes through `env:` and is not pasted into the command, so that a name with shell characters in it stays a name.
+
+A list is treated like the folder it came from: lock files, minified files and skipped folders are left out, `--exclude` applies, a name that no longer exists is passed over, and a link that leaves the current folder is reported and not followed. Use `-z`: a file name can hold a line break, and a list with NUL bytes in it is split at those only. A path you type on the command line yourself is read through a link, since you chose it. Run the full scan as well, on a schedule or on `main`: a file that was already there is not in the list.
+
+For [pre-commit](https://pre-commit.com), which hands over the staged files:
+
+```yaml
+repos:
+  - repo: https://github.com/mhl42/subtext
+    rev: main   # pin a tag or a commit
+    hooks:
+      - id: subtext
+```
+
+The hook is given every staged file, also what pre-commit takes for binary, because one NUL byte is enough to make it call `.cursorrules` binary.
 
 To see the findings in GitHub code scanning, next to the lines they are on, write SARIF and upload it:
 

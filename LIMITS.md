@@ -143,6 +143,7 @@ These are not hidden from a person who opens the file, so the hiding rules do no
 | A pipe, a socket or a device | Never opened. With the name of an agent file it is named in the report and is a finding (ST015), and the exit status is 2. Under any other name it is passed over |
 | A folder or file that the operating system will not open | Named in the report. The exit status is 2. A file that a rule fails on is named too and does not count as read |
 | A checkout under `.claude/worktrees/` | Read as an ordinary working tree. A `README.md` or `package.json` in it is not agent config, and its `node_modules` is skipped |
+| What lies behind a link that you name on the command line yourself | Read. Only what a scan comes across by itself, in a folder or in a list given with `--files-from`, is held to the folder |
 | Files that only exist on another branch, in history, or in a submodule that is not checked out | Only the working folder is read |
 
 ## What never reaches the disk

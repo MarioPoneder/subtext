@@ -62,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
     scan = sub.add_parser("scan", help="scan files and folders and print a report")
     scan.add_argument("paths", nargs="*", default=["."],
                       help="files or folders to scan (default: current folder). Use - to read standard input")
+    scan.add_argument("--files-from", metavar="FILE",
+                      help="scan the files named in FILE, one to a line or separated by NUL bytes, such as the output of "
+                           "`git diff --name-only -z`. Use - for standard input. Names that no longer exist are passed over")
     scan.add_argument("--user", action="store_true",
                       help="also scan the agent instruction files in your home folder (skills, commands, plugins, rules)")
     scan.add_argument("--home", type=Path, help="home folder used by --user (default: yours)")
@@ -117,7 +120,20 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         parser.error(_shown(f"unknown rule: {', '.join(sorted(unknown))}"))
 
-    if args.paths == ["-"]:
+    if args.files_from and args.paths != ["."]:
+        parser.error("give either paths or --files-from, not both")
+    if args.files_from:
+        try:
+            data = sys.stdin.buffer.read() if args.files_from == "-" else Path(args.files_from).read_bytes()
+        except OSError as exc:
+            parser.error(f"cannot read {safe(args.files_from)}: {exc.strerror or type(exc).__name__}")
+        # `git diff -z` ends every name with a NUL byte, because a name can hold a line break. A list with a NUL
+        # byte in it is split there and nowhere else. A list without one has a name to a line.
+        names = data.split(b"\0") if b"\0" in data else [name.rstrip(b"\r") for name in data.split(b"\n")]
+        listed = [os.fsdecode(name) for name in names]
+        report = run([Path(name) for name in listed if name.strip()], excludes=args.exclude, ignore=ignore,
+                     include_all=args.all, user=args.user, home=args.home, listed=True)
+    elif args.paths == ["-"]:
         name = args.as_name or "stdin.md"
         findings = [f for f in scan_text(name, _stdin()) if f.rule not in ignore]
         report = Report(version=__version__, root="standard input", files_read=1)
