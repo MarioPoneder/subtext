@@ -153,6 +153,9 @@ def link(src, target, directory=False):
     except (OSError, NotImplementedError):
         pass
     if directory and os.name == "nt":
+        # A junction holds a full path, and mklink reads a relative one from the folder it is run in. A symbolic
+        # link reads it from the folder the link is in, so the target is joined to that folder.
+        target = os.path.join(os.path.dirname(src), target)
         done = subprocess.run(["cmd", "/c", "mklink", "/J", str(src), str(target)], capture_output=True)
         if done.returncode == 0:
             return
