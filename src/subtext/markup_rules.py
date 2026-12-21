@@ -28,15 +28,16 @@ _LINK_TAIL = re.compile(rf"\]\((?:\s*(?:<[^<>\n]*>|[^\s()<>]+)(?:\s+{_TITLE})?\s
 # The row of dashes under the header of a pipe table, such as | --- | :---: |. Leading spaces have one owner here.
 _TABLE_DASHES = re.compile(r"^\s*(?:\|\s*)?(?::?-+:?\s*\|\s*)+(?::?-+:?\s*)?$")
 _CELL_BAR = re.compile(r"(?<!\\)\|")
-_LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?= |$)( *)")
+# The next three are matched against one line of a file that was cut at its line feeds, so the line may end in a carriage return.
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|(\d{1,9})[.)])(?= |\r?$)( *)")
 # A line of three or more -, * or _ is a rule across the page and not a list item, with or without spaces between them.
-_RULE_LINE = re.compile(r"^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$")
+_RULE_LINE = re.compile(r"^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}\r?$")
 # A line that opens with one of these tags starts a block of raw HTML, which runs to the next blank line.
 _HTML_BLOCK = re.compile(
     r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl"
     r"|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu"
     r"|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)"
-    r"(?:[ \t>]|/>|$)", re.IGNORECASE)
+    r"(?:[ \t>]|/>|\r?$)", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--(.*?)(?:-->|\Z)", re.DOTALL)
 _REF_COMMENT = re.compile(
     r"^ {0,3}\[(?://|comment|#|_|\^?hidden|\s*)\]:\s*(?:#|<>|\S+)\s+(?:\((.*)\)|\"(.*)\"|'(.*)')\s*$",

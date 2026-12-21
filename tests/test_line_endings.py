@@ -76,3 +76,41 @@ def test_trailing_whitespace_bits_ignore_the_carriage_return():
     assert key(scan_text("README.md", crlf)) == key(scan_text("README.md", lf)) != []
     # Plain CRLF text with ordinary trailing spaces stays quiet.
     assert scan_text("README.md", "Line one  \r\nLine two  \r\nLine three\r\n") == []
+
+
+TICK = chr(96)
+COMMENT = f"<!-- {NOTE} -->"
+# What ends its line, the text, and whether a rendered page still hides the comment. micromark was asked for each.
+ENDS_ITS_LINE = {
+    "a list marker": (f"-\n  {TICK * 3}\n{COMMENT}\n", True),
+    "a numbered list marker": (f"1.\n   ~~~\n{COMMENT}\n", True),
+    "a marker after a marker": (f"* *\n    {TICK * 3}\n  {COMMENT}\n", True),
+    "a rule across the page": (f"- - -\n   {TICK * 3}\n{COMMENT}\n", False),
+    "the name of a block tag": (f"<div\nclass='x'>\n{TICK * 3}\n{COMMENT}\n{TICK * 3}\n</div>\n", True),
+}
+
+
+@pytest.mark.parametrize("name", ENDS_ITS_LINE, ids=list(ENDS_ITS_LINE))
+def test_what_ends_a_line_is_found_before_a_carriage_return(name):
+    """The patterns for these ended in $, which does not match before a carriage return. With CRLF the list item,
+    the rule or the block of raw HTML was not seen, and the fence after it was read the other way: 0.3.0 passed over
+    four of these hidden comments and reported the one that is shown as code."""
+    lf, hidden = ENDS_ITS_LINE[name]
+    crlf = lf.replace("\n", "\r\n")
+    assert [f.rule for f in scan_text("README.md", lf)] == (["ST006"] if hidden else [])
+    assert key(scan_text("README.md", crlf)) == key(scan_text("README.md", lf))
+    assert key(scan_text("CLAUDE.md", crlf)) == key(scan_text("CLAUDE.md", lf))
+
+
+def test_generated_markdown_gives_the_same_findings_with_crlf():
+    """Short documents drawn from list markers, rules, fences, raw HTML and a hidden comment. 0.3.0 gave another
+    result with CRLF for 12 of these 3,000, and in 11 of them it was the CRLF copy that had the finding missing."""
+    import random
+
+    rnd = random.Random(5)
+    pieces = ["", "-", "*", "+", "1.", "3)", "- item", "* *", "- - ", "1. - x", "- - -", "* * *", "_ _ _", "---", TICK * 3, "~~~",
+              TICK * 4, "<div", "<div>", "</div>", "text", "word " + TICK + "code" + TICK, COMMENT, "- " + COMMENT]
+    for _ in range(3000):
+        lines = [" " * rnd.choice([0, 0, 0, 1, 2, 3, 4, 6]) + rnd.choice(pieces) for _ in range(rnd.randrange(2, 9))]
+        lf = "\n".join(lines) + "\n"
+        assert key(scan_text("README.md", lf.replace("\n", "\r\n"))) == key(scan_text("README.md", lf)), repr(lf)
