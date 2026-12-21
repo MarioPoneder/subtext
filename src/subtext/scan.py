@@ -305,7 +305,7 @@ def run(
             links = []
             for path in walk(base, excludes, include_all, None, links, boundary=home):
                 targets.append((home, path, "~/"))
-            note_links([(f"{rel}/{r}", why, note) for r, why, note in links], "~/", home, "~/" + rel)
+            note_links([(r if r == "." else f"{rel}/{r}", why, note) for r, why, note in links], "~/", home, "~/" + rel)
         note_links([(rel, "unreadable", "folder") for rel in sorted(closed)], "~/", home)
 
     # A file can be reached twice, by its own path and through a link. It is scanned once, under the

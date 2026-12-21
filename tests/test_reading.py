@@ -810,6 +810,50 @@ def test_a_closed_folder_is_not_read_and_is_no_traceback(tmp_path, capsys):
         os.chmod(project / "closed", 0o755)
 
 
+def test_a_user_folder_that_cannot_be_listed_is_named_as_it_is(tmp_path, monkeypatch, capsys):
+    """With --user, ~/.claude/skills was named "~/.claude/skills/." when it could not be listed: the path that stands
+    for the folder itself was joined to its name. A folder below it was named as it is."""
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    for folder in (".claude/skills/pdf", ".claude/commands/deep"):
+        (home / folder).mkdir(parents=True)
+    (home / ".claude" / "skills" / "pdf" / "SKILL.md").write_bytes(COMMENT)
+    (home / ".claude" / "commands" / "deep" / "go.md").write_bytes(COMMENT)
+    project.mkdir()
+    real_scandir = os.scandir
+
+    def refuse(path):
+        if os.path.basename(path) in ("skills", "deep"):
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(files_module.os, "scandir", refuse)
+    report = run([project], user=True, home=home)
+    assert sorted(report.not_read) == [("~/.claude/commands/deep", "unreadable", "folder"), ("~/.claude/skills", "unreadable", "folder")]
+    assert (report.files_read, report.errors) == (0, 2)
+    assert main(["scan", str(project), "--user", "--home", str(home), "--fail-on", "low"]) == 2
+    assert "2 unreadable (~/.claude/skills: folder, ~/.claude/commands/deep: folder)" in capsys.readouterr().out
+    for fmt in ("md", "json", "sarif"):
+        assert main(["scan", str(project), "--user", "--home", str(home), "--format", fmt]) == 2
+        out = capsys.readouterr().out
+        assert "~/.claude/skills" in out and "skills/." not in out, fmt
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_pipe_at_a_user_path_is_named_as_it_is(tmp_path, capsys):
+    """With --user, a pipe at ~/.claude/CLAUDE.md was named "~/.claude/CLAUDE.md/.". It is not opened, as before."""
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    (home / ".claude").mkdir(parents=True)
+    project.mkdir()
+    os.mkfifo(home / ".claude" / "CLAUDE.md")
+    report = run([project], user=True, home=home)
+    assert report.not_read == [("~/.claude/CLAUDE.md", "unreadable", "not a file or a folder")]
+    assert (report.files_read, report.errors) == (0, 1)
+    assert main(["scan", str(project), "--user", "--home", str(home), "--fail-on", "low"]) == 2
+    assert "1 unreadable (~/.claude/CLAUDE.md: not a file or a folder)" in capsys.readouterr().out
+
+
 def test_a_link_out_of_the_folder_says_what_the_link_says_and_no_more(tmp_path, capsys):
     """The report gave the target as a full path on the scanning machine, and "broken link" for one that was not
     there. Whoever wrote the repository could read from a CI log which paths exist on the runner."""
